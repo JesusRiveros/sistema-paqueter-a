@@ -74,3 +74,20 @@ def test_saludo_se_genera_una_sola_vez(client, google):
 def test_horario_y_salud(client, google):
     assert 'Todos los días de 9:00 a 19:00' in client.get('/').get_data(as_text=True)
     assert client.get('/salud').get_json()['voz_natural'] is True
+
+
+def test_voz_especifica_usa_su_idioma_y_no_cambia_de_voz(google, monkeypatch):
+    assert voz_neural.sintetizar('hola', voz='es-MX-Chirp3-HD-Leda') == 'QVVESU8='
+    assert google[0]['json']['voice'] == {'languageCode': 'es-MX', 'name': 'es-MX-Chirp3-HD-Leda'}
+    monkeypatch.setattr(voz_neural.requests, 'post', lambda *a, **k: _Resp(400, {'error': 'no existe'}))
+    assert voz_neural.sintetizar('hola', voz='es-MX-NoExiste') is None
+
+
+def test_comando_probar_voz_genera_todas(app, google, monkeypatch, tmp_path):
+    monkeypatch.setattr(voz_neural, 'voces_disponibles', lambda idioma: [
+        {'name': 'es-US-Chirp3-HD-Aoede'}, {'name': 'es-MX-Neural2-A'}, {'name': 'es-US-Standard-A'}])
+    monkeypatch.setattr(app, 'instance_path', str(tmp_path))
+    salida = app.test_cli_runner().invoke(args=['probar-voz', '--todas']).output
+    assert '✓ es-US-Chirp3-HD-Aoede.mp3' in salida and '✓ es-MX-Neural2-A.mp3' in salida
+    assert 'es-US-Standard-A' not in salida  # las voces "Standard" (robóticas) no se listan ni se generan
+    assert sorted(p.name for p in (tmp_path / 'voces').iterdir()) == ['es-MX-Neural2-A.mp3', 'es-US-Chirp3-HD-Aoede.mp3']

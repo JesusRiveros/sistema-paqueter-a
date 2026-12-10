@@ -56,15 +56,20 @@ def _pedir(c, texto, con_nombre):
     })
 
 
-def sintetizar(texto):
-    """Devuelve el audio MP3 en Base64, o None si no se pudo (el navegador habla con su voz)."""
+def sintetizar(texto, voz=None):
+    """Devuelve el audio MP3 en Base64, o None si no se pudo (el navegador habla con su voz).
+
+    voz: nombre de una voz en particular (para comparar voces); su idioma sale del nombre (es-MX-...).
+    """
     c = _config()
+    if voz:
+        c = dict(c, voz=voz, idioma='-'.join(voz.split('-')[:2]))
     texto = texto_para_hablar(texto or '').strip()
     if not c['llave'] or not texto:
         return None
     try:
         r = _pedir(c, texto, con_nombre=True)
-        if r.status_code == 400:  # voz inexistente: que Google elija una del mismo idioma
+        if r.status_code == 400 and not voz:  # voz inexistente: que Google elija una del mismo idioma
             log.warning('Google TTS rechazó la voz %s: %s', c['voz'], r.text[:200])
             r = _pedir(c, texto, con_nombre=False)
         if r.status_code != 200:

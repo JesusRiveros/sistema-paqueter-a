@@ -659,10 +659,16 @@ def asistente_voz_saludo():
     return jsonify(texto=SALUDO_VOZ, audio=voz_neural.frase_fija(SALUDO_VOZ))
 
 
+FRASE_PRUEBA_VOZ = ('Hola, soy Lula de Balula Express. Tu paquete va en camino y llega mañana entre las diez '
+                    'y las dos de la tarde. ¿Te ayudo con algo más?')
+
+
 @app.cli.command('probar-voz')
 @click.option('--idioma', default='es', help='Prefijo de idioma para listar voces (es, es-US, es-MX...).')
-def probar_voz(idioma):
-    """Comprueba GOOGLE_TTS_API_KEY, lista las voces en español y genera una frase de prueba."""
+@click.option('--voz', default=None, help='Genera la muestra solo de esta voz (nombre exacto de la lista).')
+@click.option('--todas', is_flag=True, help='Genera una muestra de cada voz natural para compararlas.')
+def probar_voz(idioma, voz, todas):
+    """Comprueba GOOGLE_TTS_API_KEY, lista las voces en español y genera muestras para escucharlas."""
     if not voz_neural.activa():
         click.echo('Falta GOOGLE_TTS_API_KEY en .env')
         return
@@ -671,18 +677,27 @@ def probar_voz(idioma):
     except Exception as e:  # noqa: BLE001 - mostrar el motivo tal cual al usuario
         click.echo(f'Google rechazó la llave o la API no está habilitada: {e}')
         return
-    naturales = [v['name'] for v in voces if 'Chirp3' in v['name'] or 'Neural2' in v['name']]
+    naturales = sorted(v['name'] for v in voces if 'Chirp3' in v['name'] or 'Neural2' in v['name'])
     click.echo(f'Voces naturales disponibles ({len(naturales)}):')
-    for nombre in sorted(naturales):
+    for nombre in naturales:
         click.echo(f'  {nombre}')
-    audio = voz_neural.sintetizar('Hola, soy Lula de Balula Express. ¿En qué te puedo ayudar?')
-    if not audio:
-        click.echo('No se pudo generar la frase de prueba (revisa los mensajes de arriba).')
-        return
-    ruta = os.path.join(app.instance_path, 'prueba-voz.mp3')
-    with open(ruta, 'wb') as f:
-        f.write(voz_neural.a_bytes(audio))
-    click.echo(f'Listo. Escucha la prueba en: {ruta}')
+
+    carpeta = os.path.join(app.instance_path, 'voces')
+    os.makedirs(carpeta, exist_ok=True)
+    elegidas = naturales if todas else [voz or None]
+    click.echo('')
+    for nombre in elegidas:
+        audio = voz_neural.sintetizar(FRASE_PRUEBA_VOZ, voz=nombre)
+        archivo = f"{nombre or 'configurada'}.mp3"
+        if not audio:
+            click.echo(f'  ✗ {archivo}: Google no la generó (revisa el nombre)')
+            continue
+        with open(os.path.join(carpeta, archivo), 'wb') as f:
+            f.write(voz_neural.a_bytes(audio))
+        click.echo(f'  ✓ {archivo}')
+    click.echo('')
+    click.echo(f'Escucha las muestras en: {carpeta}')
+    click.echo('La que te guste, ponla en .env como GOOGLE_TTS_VOZ=<nombre> y reinicia la app.')
 
 
 @app.cli.command('asistente-costos')
