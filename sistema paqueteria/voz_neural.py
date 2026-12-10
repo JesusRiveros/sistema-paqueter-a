@@ -139,13 +139,16 @@ def audio_de_frase(token):
 
 
 RE_FIN_FRASE = re.compile(r'[.!?…:](?=\s)|\n')
+RE_PAUSA = re.compile(r'[.!?…:,;](?=\s)|\n')
 
 
-def separar_frases(buffer, final=False):
-    """Corta el texto que va llegando en frases completas. Devuelve (frases, lo que sobra)."""
+def separar_frases(buffer, final=False, primera=False):
+    """Corta el texto que va llegando en frases completas. Devuelve (frases, lo que sobra).
+
+    primera: también corta en coma, para que la primera frase suene lo antes posible."""
     frases = []
     while True:
-        m = RE_FIN_FRASE.search(buffer)
+        m = (RE_PAUSA if primera and not frases else RE_FIN_FRASE).search(buffer)
         if not m:
             break
         corte = m.end()

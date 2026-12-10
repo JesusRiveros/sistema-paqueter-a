@@ -2,7 +2,7 @@
    data-pagina / data-guia: la página que ve el cliente, para que Lula llene el cotizador o sepa qué guía está viendo. #}
 {% set lula_pagina = {'index': 'cotizador', 'resultado': 'resultado', 'completar': 'completar', 'pago': 'pago'}.get(request.endpoint) or ('rastreo' if request.endpoint == 'rastreo' and envio else '') %}
 <div class="lula" id="lula" data-pagina="{{ lula_pagina }}" data-guia="{{ guia if lula_pagina == 'rastreo' else '' }}" data-api="{{ url_for('asistente_mensaje') }}" data-historial="{{ url_for('asistente_historial') }}"
-     data-reiniciar="{{ url_for('asistente_reiniciar') }}" data-saludo-voz="{{ url_for('asistente_voz_saludo') }}" data-saludo-mp3="{{ url_for('asistente_voz_saludo_mp3') }}"
+     data-reiniciar="{{ url_for('asistente_reiniciar') }}" data-saludo-voz="{{ url_for('asistente_voz_saludo') }}" data-fijas="{{ url_for('asistente_voz_fija', clave='CLAVE') }}"
      data-en-vivo="{{ url_for('asistente_en_vivo') }}" data-calcular="{{ url_for('calculate') }}" data-completar="{{ url_for('completar') }}"
      data-csrf="{{ csrf_token() }}">
   <button type="button" class="lula-fab" id="lula-abrir" aria-controls="lula-panel" aria-expanded="false">

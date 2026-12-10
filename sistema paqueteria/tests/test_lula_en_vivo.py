@@ -38,6 +38,9 @@ def distancia(monkeypatch):
 def test_separar_frases():
     assert voz_neural.separar_frases('Va. Lo calculo ahora mismo. Te sale en') == (['Va. Lo calculo ahora mismo.'], ' Te sale en')
     assert voz_neural.separar_frases('Te sale en 250.50 pesos', final=True) == (['Te sale en 250.50 pesos'], '')
+    # la primera frase también se corta en coma, para empezar a hablar antes
+    assert voz_neural.separar_frases('Claro que sí, con gusto te ayudo. Dime', primera=True) == (
+        ['Claro que sí,', 'con gusto te ayudo.'], ' Dime')
 
 
 def test_respuesta_por_partes_con_frases_y_fin(client, csrf, claude, app):  # noqa: F811
@@ -132,7 +135,8 @@ def test_audio_por_frase(client, monkeypatch):
 
 
 def test_sin_voz_natural_no_hay_saludo_mp3(client):
-    assert client.get('/api/asistente/voz/saludo.mp3').status_code == 404
+    assert client.get('/api/asistente/voz/fija/saludo.mp3').status_code == 404
+    assert client.get('/api/asistente/voz/fija/inventada.mp3').status_code == 404
 
 
 def test_en_vivo_sin_api_key_y_sin_csrf(client, csrf, monkeypatch):

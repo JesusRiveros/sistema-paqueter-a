@@ -683,11 +683,11 @@ def asistente_en_vivo():
 
     estado = {'hablo': False, 'relleno': 0}
 
-    def frases(lista, audio_b64=None):
+    def frases(lista, audio_b64=None, relleno=False):
         for f in lista:
             estado['hablo'] = True
             token = voz_neural.registrar_frase(f, audio_b64)
-            yield evento({'tipo': 'frase', 'texto': f,
+            yield evento({'tipo': 'frase', 'texto': f, 'relleno': relleno,
                           'audio': url_for('asistente_frase', token=token) if token else None})
 
     def generar():
@@ -696,16 +696,18 @@ def asistente_en_vivo():
             for e in asistente.responder_en_vivo(cid, texto, contexto):
                 if e['tipo'] == 'texto':
                     yield evento(e)
-                    listas, pendiente = voz_neural.separar_frases(pendiente + e['texto'])
+                    listas, pendiente = voz_neural.separar_frases(pendiente + e['texto'], primera=not estado['hablo'])
                     yield from frases(listas)
                     continue
                 listas, pendiente = voz_neural.separar_frases(pendiente, final=True)
                 yield from frases(listas)
+                if e['tipo'] == 'corte':
+                    continue
                 if e['tipo'] == 'pausa':
                     if not estado['hablo']:  # fue directo a la herramienta: que no haya silencio
                         relleno = FRASES_RELLENO[estado['relleno'] % len(FRASES_RELLENO)]
                         estado['relleno'] += 1
-                        yield from frases([relleno], voz_neural.frase_fija(relleno))
+                        yield from frases([relleno], voz_neural.frase_fija(relleno), relleno=True)
                     estado['hablo'] = False
                     continue
                 yield evento(e)
@@ -717,11 +719,17 @@ def asistente_en_vivo():
                     headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
 
 
-@app.route('/api/asistente/voz/saludo.mp3')
-def asistente_voz_saludo_mp3():
-    """El saludo como MP3 directo: el navegador lo reproduce en el mismo toque del micrófono
-    (los celulares solo dejan sonar audio que empieza con un toque del usuario)."""
-    audio = voz_neural.frase_fija(SALUDO_VOZ)
+# Frases fijas que el navegador tiene listas de antemano: el saludo y lo que dice si Lula tarda en contestar.
+FRASES_FIJAS = {'espera0': 'Mmm, déjame ver.', 'espera1': 'A ver, un segundito.',
+                'espera2': 'Va, ya te digo.'}
+
+
+@app.route('/api/asistente/voz/fija/<clave>.mp3')
+def asistente_voz_fija(clave):
+    """MP3 de una frase fija (se genera una vez y se reutiliza). El saludo suena en el mismo toque del
+    micrófono: los celulares solo dejan sonar audio que empieza con un toque del usuario."""
+    texto = SALUDO_VOZ if clave == 'saludo' else FRASES_FIJAS.get(clave)
+    audio = voz_neural.frase_fija(texto) if texto else None
     if not audio:
         return '', 404
     return Response(voz_neural.a_bytes(audio), mimetype='audio/mpeg', headers={'Cache-Control': 'public, max-age=3600'})

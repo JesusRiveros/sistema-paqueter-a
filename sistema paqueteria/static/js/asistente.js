@@ -210,7 +210,7 @@
   $('lula-cerrar').addEventListener('click', cerrar);
   $('lula-nueva').addEventListener('click', function () {
     fetch(raiz.dataset.reiniciar, { method: 'POST', credentials: 'same-origin', headers: { 'X-CSRF-Token': raiz.dataset.csrf } })
-      .finally(function () { cargado = false; $('lula-sugerencias').hidden = false; cargarHistorial(); });
+      .finally(function () { cargado = false; $('lula-sugerencias').hidden = false; try { sessionStorage.removeItem('lula-saludo'); } catch (e) { /* nada */ } cargarHistorial(); });
   });
   form.addEventListener('submit', function (e) { e.preventDefault(); enviar(entrada.value); });
   entrada.addEventListener('keydown', function (e) {
@@ -237,7 +237,10 @@
   var conversacion = false, estado = 'inactivo';
   var reconocedor = null, escuchandoMic = false, reinicios = 0;
   var dichoFinal = '', dichoParcial = '', temporizadorSilencio = null;
-  var SILENCIO_MS = 1000;
+  var SILENCIO_MS = 800;
+  var ESPERA_MS = 1300;                // si Lula no ha dicho nada en este tiempo, el celular dice "déjame ver"
+  var CLAVE_SALUDO = 'lula-saludo';
+  var esperas = [], siguienteEspera = 0;
   var reproductor = new Audio();       // un solo reproductor: los celulares lo "desbloquean" con el primer toque
   var cola = [], sonando = false, vigilante = null, recienDicho = '', finDeHabla = 0;
   var turnoActual = null, cadenaTurnos = Promise.resolve(), fueInterrumpida = false;
@@ -307,7 +310,7 @@
     (item.audio || Promise.resolve(null)).then(function (blobUrl) {
       if (!sonando) return;  // la interrumpieron mientras se descargaba
       if (!blobUrl) { hablarConNavegador(item.texto, listo); return; }
-      reproductor.onended = function () { URL.revokeObjectURL(blobUrl); listo(); };
+      reproductor.onended = function () { if (!item.fija) URL.revokeObjectURL(blobUrl); listo(); };
       reproductor.onerror = function () { hablarConNavegador(item.texto, listo); };
       reproductor.src = blobUrl;
       var p = reproductor.play();
@@ -417,9 +420,18 @@
   }
 
   function turno(texto) {
-    var t = { silenciado: false, terminado: false, globo: null, texto: '' };
+    var t = { silenciado: false, terminado: false, globo: null, texto: '', hablo: false, relleno: false };
     turnoActual = t;
     if (!sonando) ponerEstado('pensando');
+    // Si el modelo tarda, Lula dice algo corto ya grabado para que no haya silencio.
+    var esperaTimer = setTimeout(function () {
+      if (t.hablo || t.silenciado || t.terminado || !conversacion || sonando || !esperas.length) return;
+      t.relleno = true;
+      t.hablo = true;
+      var e = esperas[siguienteEspera++ % esperas.length];
+      cola.push({ texto: e.texto, audio: Promise.resolve(e.url) , fija: true });
+      siguienteFrase();
+    }, ESPERA_MS);
     escribiendo(true);
     var extra = fueInterrumpida ? { interrumpido: true } : {};
     fueInterrumpida = false;
@@ -432,6 +444,8 @@
         t.globo.innerHTML = formatear(t.texto.trim());
         lista.scrollTop = lista.scrollHeight;
       } else if (ev.tipo === 'frase') {
+        if (ev.relleno && t.relleno) return;  // ya dijo una frase de espera
+        t.hablo = true;
         if (!t.silenciado && conversacion) encolarFrase(ev.texto, ev.audio);
       } else if (ev.tipo === 'accion') {
         aplicarAccion(ev.accion);
@@ -475,6 +489,7 @@
     }).catch(function () {
       falla('Se perdió la conexión, ¿me lo repites?');
     }).then(function () {
+      clearTimeout(esperaTimer);
       escribiendo(false);
       t.terminado = true;
       if (!sonando && cola.length === 0 && conversacion) ponerEstado('escuchando');
@@ -483,18 +498,56 @@
   }
 
   // ----- Inicio y fin de la llamada
+  function urlFija(clave) { return (raiz.dataset.fijas || '').replace('CLAVE', clave); }
+
+  // Descarga una vez las frases de espera para que suenen al instante.
+  function precargarEsperas() {
+    if (esperas.length) return;
+    var textos = ['Mmm, déjame ver.', 'A ver, un segundito.', 'Va, ya te digo.'];
+    textos.forEach(function (texto, i) {
+      fetch(urlFija('espera' + i), { credentials: 'same-origin' })
+        .then(function (r) { if (!r.ok) throw new Error('sin audio'); return r.blob(); })
+        .then(function (b) { esperas.push({ texto: texto, url: URL.createObjectURL(b) }); })
+        .catch(function () { /* sin voz natural: no hay frases de espera */ });
+    });
+  }
+
+  // Audio en silencio de un instante: desbloquea el sonido en el celular sin volver a saludar.
+  function silencio() {
+    var n = 800, b = new ArrayBuffer(44 + n), v = new DataView(b);
+    var esc = function (o, t) { for (var i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+    esc(0, 'RIFF'); v.setUint32(4, 36 + n, true); esc(8, 'WAVEfmt '); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true);
+    v.setUint16(32, 1, true); v.setUint16(34, 8, true); esc(36, 'data'); v.setUint32(40, n, true);
+    for (var i = 0; i < n; i++) v.setUint8(44 + i, 128);
+    return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+  }
+
   function iniciarConversacion() {
     conversacion = true;
     reinicios = 0;
-    recienDicho = 'Hola, soy Lula. Te escucho, ¿en qué te ayudo?';
     if (panel.hidden) abrir();
+    precargarEsperas();
+    var yaSaludo = false;
+    try { yaSaludo = !!sessionStorage.getItem(CLAVE_SALUDO); sessionStorage.setItem(CLAVE_SALUDO, '1'); } catch (e) { /* privado */ }
+    if (yaSaludo) {
+      // Segunda vez en adelante: sin saludo, directo a escuchar (el audio mudo deja listo el sonido).
+      reproductor.onended = reproductor.onerror = null;
+      reproductor.src = silencio();
+      var q = reproductor.play();
+      if (q && q.catch) q.catch(function () { /* nada */ });
+      abrirMicrofono();
+      ponerEstado('escuchando');
+      return;
+    }
+    recienDicho = 'Hola, soy Lula. Te escucho, ¿en qué te ayudo?';
     // El saludo suena en este mismo toque: así el celular permite que Lula hable durante toda la llamada.
     sonando = true;
     ponerEstado('hablando');
-    var listo = function () { clearTimeout(vigilante); sonando = false; abrirMicrofono(); siguienteFrase(); };
+    var listo = function () { clearTimeout(vigilante); sonando = false; finDeHabla = Date.now(); abrirMicrofono(); siguienteFrase(); };
     reproductor.onended = listo;
     reproductor.onerror = function () { hablarConNavegador(recienDicho, listo); };
-    reproductor.src = raiz.dataset.saludoMp3;
+    reproductor.src = urlFija('saludo');
     var p = reproductor.play();
     if (p && p.catch) p.catch(function () { if (sonando) hablarConNavegador(recienDicho, listo); });
     vigilante = setTimeout(listo, 8000);

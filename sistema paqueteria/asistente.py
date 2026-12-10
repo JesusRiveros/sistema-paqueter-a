@@ -103,11 +103,13 @@ Antes de transferir, pide un teléfono de contacto si no lo tienes. En el resume
 CANAL_EXTRA = {
     'web': '\n\nCanal: chat del sitio web. Puedes usar saltos de línea; evita tablas y listas largas.',
     'voz': ('\n\nCanal: voz, como una llamada. Lo que escribas se leerá en voz alta: nada de listas, viñetas, '
-            'emojis, símbolos ni enlaces. Di los números como se dicen ("doscientos cincuenta pesos"), '
+            'emojis, símbolos ni enlaces. Habla como en una llamada: de una a tres frases cortas por turno, '
+            'y pregunta una sola cosa a la vez. Di los números como se dicen ("doscientos cincuenta pesos"), '
             'deletrea los números de guía en grupos cortos y confirma datos repitiéndolos. Antes de usar '
             'una herramienta di una frase muy corta y natural (por ejemplo "Va, lo calculo" o "Dame un '
             'segundo") para que el cliente no se quede en silencio. El cliente puede interrumpirte: si '
-            'cambia de tema, síguelo.'),
+            'cambia de tema, síguelo. Si ninguna herramienta sirve para lo que pidió, dilo en vez de adivinar. '
+            'No incluyas etiquetas XML internas en tu respuesta.'),
     'telefono': ('\n\nCanal: llamada telefónica (no está en el sitio: no uses preparar_envio ni '
                  'llenar_datos_de_envio; para contratar, invítalo a hacerlo en el sitio). Lo que escribas se leerá en voz alta: nada de listas, '
                  'viñetas, emojis, símbolos ni enlaces. Di los números como se dicen ("doscientos '
@@ -619,6 +621,8 @@ def responder_en_vivo(conversacion_id, texto_cliente, contexto=None):
       {'tipo': 'fin', 'texto': ..., 'escalado': bool}
     """
     cfg, cliente, mensajes, ctx, parametros = _preparar_turno(conversacion_id, texto_cliente, contexto)
+    # En voz, sin razonamiento previo: Haiku empieza a hablar en ~1 s en vez de 2 a 4 s.
+    parametros['thinking'] = {'type': 'disabled'}
     partes, enviadas = [], 0
 
     for iteracion in range(cfg['ASISTENTE_MAX_ITERACIONES']):
@@ -629,6 +633,9 @@ def responder_en_vivo(conversacion_id, texto_cliente, contexto=None):
                     if evento.type == 'text' and evento.text:
                         texto_iteracion.append(evento.text)
                         yield {'tipo': 'texto', 'texto': evento.text}
+                    elif (evento.type == 'content_block_start'
+                          and getattr(evento.content_block, 'type', '') == 'tool_use' and texto_iteracion):
+                        yield {'tipo': 'corte'}  # "Va, lo calculo" suena ya, sin esperar a que se escriba la herramienta
                 respuesta = stream.get_final_message()
         except ERRORES_API as e:
             _anotar_error_api(e)

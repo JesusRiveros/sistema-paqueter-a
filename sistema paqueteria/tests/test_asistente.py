@@ -39,8 +39,12 @@ class ClaudeFalso:
     def stream(self, **kwargs):
         """Como messages.stream(): emite el texto en pedazos y luego entrega el mensaje completo."""
         final = self.create(**kwargs)
-        eventos = [NS(type='text', text=b.text[i:i + 7]) for b in final.content if b.type == 'text'
-                   for i in range(0, len(b.text), 7)]
+        eventos = []
+        for b in final.content:
+            if b.type == 'text':
+                eventos += [NS(type='text', text=b.text[i:i + 7]) for i in range(0, len(b.text), 7)]
+            elif b.type == 'tool_use':
+                eventos.append(NS(type='content_block_start', content_block=NS(type='tool_use')))
 
         class Flujo:
             def __enter__(self_):
