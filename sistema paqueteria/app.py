@@ -23,6 +23,7 @@ import notificaciones
 import reembolsos
 import repartidor
 import tarifas
+import voz_neural
 import voz_twilio
 from guia_pdf import generar_guia_pdf
 
@@ -61,7 +62,7 @@ CONTACTO = {
     'correo': 'contacto@baluladata.com',
     'telefono': '55 7066 5793',
     'telefono_href': '+525570665793',
-    'horario': 'Lunes a viernes de 9:00 a 19:00 · Sábados de 9:00 a 14:00',
+    'horario': 'Todos los días de 9:00 a 19:00',
 }
 
 app.config['CONTACTO'] = CONTACTO
@@ -71,6 +72,7 @@ app.register_blueprint(admin.bp)
 app.register_blueprint(clientes.bp)
 app.register_blueprint(empresas.bp)
 app.register_blueprint(voz_twilio.bp)
+app.register_blueprint(voz_twilio.bp_telnyx)
 app.register_blueprint(pagos.bp)
 demo.registrar_comando(app)
 
@@ -152,7 +154,7 @@ def csrf_token():
 def verificar_csrf():
     if request.method != 'POST':
         return
-    if request.blueprint == 'voz_twilio' or request.endpoint == 'pagos.webhook':
+    if request.blueprint in voz_twilio.BLUEPRINTS or request.endpoint == 'pagos.webhook':
         return  # Twilio y Stripe no envían token CSRF; esas rutas validan la firma del servicio
     enviado = request.form.get('_csrf') or request.headers.get('X-CSRF-Token')
     if not enviado or not secrets.compare_digest(enviado, session.get('_csrf', '')):
@@ -185,7 +187,10 @@ def salud():
         stripe_webhook=bool(os.getenv('STRIPE_WEBHOOK_SECRET')),
         asistente=asistente.esta_configurado(),
         google_maps=bool(app.config['GOOGLE_MAPS_API_KEY']),
-        twilio=bool(os.getenv('TWILIO_AUTH_TOKEN')),
+        telnyx=voz_twilio.configurado()['telnyx'],
+        twilio=voz_twilio.configurado()['twilio'],
+        voz_natural=voz_neural.activa(),
+        whatsapp=notificaciones.whatsapp_activo(),
         correo_smtp=bool(os.getenv('SMTP_HOST')),
         url_publica=app.config['PUBLIC_BASE_URL'] or None,
         https=request.scheme == 'https',
@@ -641,7 +646,43 @@ def asistente_mensaje():
     except asistente.AsistenteNoConfigurado:
         return jsonify(ok=False, error='El asistente no está disponible en este momento. '
                                        f"Llámanos al {CONTACTO['telefono']} o escríbenos a {CONTACTO['correo']}."), 503
-    return jsonify(ok=True, texto=r['texto'], escalado=r['escalado'])
+    audio = voz_neural.sintetizar(r['texto']) if canal == 'voz' else None
+    return jsonify(ok=True, texto=r['texto'], escalado=r['escalado'], audio=audio)
+
+
+SALUDO_VOZ = 'Hola, soy Lula. Te escucho, ¿en qué te ayudo?'
+
+
+@app.route('/api/asistente/voz/saludo')
+def asistente_voz_saludo():
+    """Audio del saludo con voz natural (siempre la misma frase; se genera una vez)."""
+    return jsonify(texto=SALUDO_VOZ, audio=voz_neural.frase_fija(SALUDO_VOZ))
+
+
+@app.cli.command('probar-voz')
+@click.option('--idioma', default='es', help='Prefijo de idioma para listar voces (es, es-US, es-MX...).')
+def probar_voz(idioma):
+    """Comprueba GOOGLE_TTS_API_KEY, lista las voces en español y genera una frase de prueba."""
+    if not voz_neural.activa():
+        click.echo('Falta GOOGLE_TTS_API_KEY en .env')
+        return
+    try:
+        voces = voz_neural.voces_disponibles(idioma)
+    except Exception as e:  # noqa: BLE001 - mostrar el motivo tal cual al usuario
+        click.echo(f'Google rechazó la llave o la API no está habilitada: {e}')
+        return
+    naturales = [v['name'] for v in voces if 'Chirp3' in v['name'] or 'Neural2' in v['name']]
+    click.echo(f'Voces naturales disponibles ({len(naturales)}):')
+    for nombre in sorted(naturales):
+        click.echo(f'  {nombre}')
+    audio = voz_neural.sintetizar('Hola, soy Lula de Balula Express. ¿En qué te puedo ayudar?')
+    if not audio:
+        click.echo('No se pudo generar la frase de prueba (revisa los mensajes de arriba).')
+        return
+    ruta = os.path.join(app.instance_path, 'prueba-voz.mp3')
+    with open(ruta, 'wb') as f:
+        f.write(voz_neural.a_bytes(audio))
+    click.echo(f'Listo. Escucha la prueba en: {ruta}')
 
 
 @app.cli.command('asistente-costos')

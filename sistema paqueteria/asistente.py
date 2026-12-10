@@ -45,7 +45,7 @@ def cargar_config():
         'ASISTENTE_MAX_TURNOS_HISTORIAL': int(e('ASISTENTE_MAX_TURNOS_HISTORIAL', '10')),
         'ASISTENTE_MAX_ITERACIONES': int(e('ASISTENTE_MAX_ITERACIONES', '6')),
         'ASISTENTE_MAX_TOKENS': int(e('ASISTENTE_MAX_TOKENS', '4096')),
-        # TODO: confirmar con Balula el número y horario reales del equipo humano.
+        # Equipo humano para escalamientos (en .env; vacíos = los datos de CONTACTO del sitio)
         'ASISTENTE_TELEFONO_HUMANO': e('ASISTENTE_TELEFONO_HUMANO', ''),
         'ASISTENTE_HORARIO_HUMANO': e('ASISTENTE_HORARIO_HUMANO', ''),
         # Precios por millón de tokens (USD) para estimar costo; actualízalos si cambian.

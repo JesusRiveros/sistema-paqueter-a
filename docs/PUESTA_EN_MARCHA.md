@@ -18,8 +18,9 @@ Cada llave va en el archivo `.env` de la carpeta raíz del proyecto (`sistema-pa
 | 4 | **Anthropic (Claude)** | En https://console.anthropic.com → *API Keys* → *Create Key*. Carga saldo en *Billing* | `ANTHROPIC_API_KEY` |
 | 5 | **Stripe** | Crea la cuenta y copia las llaves **de prueba** (sección 3) | `STRIPE_SECRET_KEY` (sk_test_…) · `STRIPE_PUBLISHABLE_KEY` (pk_test_…) |
 | 6 | **Stripe** | Crea el webhook (sección 3.3) y copia su secreto de firma | `STRIPE_WEBHOOK_SECRET` (whsec_…) |
-| 7 | **Correo (SMTP)** | **Obligatorio para los códigos de seguridad de reembolsos.** Opción fácil: Gmail con *contraseña de aplicación* (requiere verificación en 2 pasos): https://myaccount.google.com/apppasswords | `SMTP_HOST=smtp.gmail.com` · `SMTP_PUERTO=587` · `SMTP_USUARIO=tucorreo@gmail.com` · `SMTP_PASSWORD=<contraseña de aplicación>` · `SMTP_REMITENTE=Balula Express <tucorreo@gmail.com>` |
-| 8 | **Twilio** (opcional, llamadas) | Crea la cuenta, compra un número y copia el *Auth Token* (sección 5) | `TWILIO_AUTH_TOKEN` · `TWILIO_NUMERO_HUMANO=+52…` |
+| 7 | **Correo (Resend)** | **Obligatorio para los códigos de seguridad de reembolsos.** En Resend, verifica el dominio y usa una API key como contraseña SMTP | `SMTP_HOST=smtp.resend.com` · `SMTP_PUERTO=587` · `SMTP_USUARIO=resend` · `SMTP_PASSWORD=<API key de Resend>` · `SMTP_REMITENTE=Balula Express <avisos@balulaexpress.com>` |
+| 8 | **Telnyx** (llamadas) | Crea la cuenta, verifica tu celular, saca el número de prueba y crea la TeXML Application (sección 5) | `TELNYX_PUBLIC_KEY` · `VOZ_NUMERO_HUMANO=+52…` |
+| 8b | **Voz natural de Lula** (recomendado) | Google Cloud (el mismo proyecto de Maps) → *APIs y servicios* → *Biblioteca* → habilita **Cloud Text-to-Speech API** → *Credenciales* → *Crear credenciales* → *Clave de API* → restríngela solo a esa API. **No uses la llave de Maps** (está limitada al dominio). Prueba: `flask --app app probar-voz` | `GOOGLE_TTS_API_KEY` |
 | 9 | **Equipo humano** | Teléfono y horario reales para escalamientos | `ASISTENTE_TELEFONO_HUMANO` · `ASISTENTE_HORARIO_HUMANO` |
 | 10 | **Cloudflare** | Crea la cuenta, mueve los nameservers y crea el túnel (sección 4) | — |
 | 11 | **Contenido** | Revisa correo, teléfono y dirección en `CONTACTO` dentro de `sistema paqueteria/app.py` (hoy dice `contacto@baluladata.com`) | — |
@@ -142,19 +143,31 @@ Mientras quieras el sitio en línea, la computadora debe seguir **encendida, sin
 
 ---
 
-## 5. Twilio (llamadas)
+## 5. Llamadas con Telnyx
 
-1. Crea la cuenta en https://www.twilio.com/try-twilio. En *Console* → *Account Info* copia el **Auth Token** → `TWILIO_AUTH_TOKEN`.
-2. Compra un número en *Phone Numbers* → *Buy a number*. Ten en cuenta:
-   - Los números de **México** piden un *Regulatory Bundle* (identificación y domicilio) y pueden tardar días.
-   - Un número de **EE. UU.** se obtiene al momento; quien llame desde México paga larga distancia.
-   - En cuenta de prueba (*trial*) solo puedes llamar desde números verificados, y Twilio reproduce un aviso antes de contestar.
-3. *Phone Numbers* → tu número → *Configure* → **Voice Configuration** → *A call comes in*: **Webhook**
-   - URL: **`https://balulaexpress.com/voz/twilio/entrante`**
-   - Método: **HTTP POST**
-4. **Comprobar:** llama al número. Lula saluda y te escucha. En Twilio → *Monitor* → *Logs* → *Calls* → la llamada → *Request Inspector* verás las peticiones con **200**.
-   - **403:** la URL configurada en Twilio no es exactamente `PUBLIC_BASE_URL` + `/voz/twilio/entrante`, o el `TWILIO_AUTH_TOKEN` es otro.
-   - **11200** en *Monitor* → *Errors*: Twilio no pudo llegar al sitio; revisa que el túnel esté corriendo.
+Lula contesta el teléfono con la misma lógica del chat. Se usa **Telnyx** (formato TeXML, compatible con
+TwiML). El código para Twilio sigue disponible en `/voz/twilio/...` por si algún día se usa.
+
+1. **Cuenta:** regístrate en https://telnyx.com y confirma tu correo.
+2. **Verifica tu celular:** Mission Control Portal → https://portal.telnyx.com/#/numbers/verified-numbers →
+   agrega tu número con formato `+52` y 10 dígitos → escribe el código que te llega por SMS o llamada.
+   En la cuenta de prueba **solo ese número puede llamar** a tu número de Telnyx, y solo a ese se puede transferir.
+3. **Llave pública:** en el portal, *Keys & Credentials* → *Public Key*. Cópiala a `.env` como `TELNYX_PUBLIC_KEY`.
+4. **Número:** *Numbers* → *Search & Buy*. La cuenta de prueba permite **un** número local del país de tu cuenta.
+   Elige uno con *Voice*. (Si pide documentos para México, súbelos o espera la aprobación.)
+5. **TeXML Application:** *Real-Time Communications → Voice → Programmable Voice* → pestaña *TeXML Applications*
+   → *Add new TeXML app*:
+   - Nombre: `Balula Lula`
+   - **Send a TeXML Webhook to the URL:** `https://balulaexpress.com/voz/telnyx/entrante`
+   - **Voice Method:** `POST` (por defecto viene GET: cámbialo)
+   - *Save all changes*. Luego, en la pestaña *Numbers* de la app (o en *Numbers → Manage Numbers*), asígnale tu número.
+6. **`.env`:** `TELNYX_PUBLIC_KEY=…` y `VOZ_NUMERO_HUMANO=+52…` (a quién pasar la llamada). Reinicia la app.
+   `https://balulaexpress.com/salud` debe mostrar `"telnyx": true`.
+7. **Prueba:** llama desde tu celular verificado. En la cuenta de prueba primero suena un aviso en inglés de Telnyx
+   y después Lula. Las llamadas de prueba duran máximo 10 minutos.
+8. **Si falla:** en el portal, *Debugging* / registros de la llamada. **403** = la llave pública no coincide o el reloj de
+   la computadora está desfasado (se aceptan 5 minutos). Si nunca llega la petición, revisa que el túnel esté corriendo.
+   Si Lula entiende mal, cambia `TELNYX_MOTOR_VOZ=Deepgram` en `.env`.
 
 ---
 
@@ -164,7 +177,8 @@ Mientras quieras el sitio en línea, la computadora debe seguir **encendida, sin
 - [ ] `iniciar_balula.ps1` → `verificar_balula.ps1` sin fallas.
 - [ ] Compra de prueba con 4242: la guía se genera y el webhook aparece con 200 en Stripe.
 - [ ] El chat de Lula responde (rastreo, cotización, queja con código por correo).
-- [ ] Llamada de prueba (si usas Twilio).
+- [ ] Lula por voz en Edge: micrófono permitido, modo manos libres y queja con código por correo (Resend).
+- [ ] (Solo si se contrata Telnyx de pago) llamada de prueba al número.
 - [ ] Respaldo "lista para demo" (`respaldar-base`).
 
 **1 hora antes**
@@ -183,7 +197,7 @@ Mientras quieras el sitio en línea, la computadora debe seguir **encendida, sin
 1. Sitio → cotizar → pagar con Stripe (aviso de modo de prueba) → guía PDF → rastreo.
 2. Admin → asignación automática → mapa en vivo.
 3. Repartidor (celular) → optimizar ruta → entregar con código, firma y foto → el rastreo se actualiza.
-4. Lula por chat y voz: queja por retraso → código por correo → cupón o reembolso → Admin → Reembolsos (estado real de Stripe).
+4. Lula por chat y por voz en el sitio (las llamadas telefónicas están listas en el código; se activan al contratar el número): queja por retraso → código por correo → cupón o reembolso → Admin → Reembolsos (estado real de Stripe).
 5. Empresas → carga de Excel con descuento por volumen → certificado verde.
 
 **Plan B (si falla internet o el túnel)**

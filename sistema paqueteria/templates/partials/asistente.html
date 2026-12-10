@@ -1,6 +1,6 @@
 {# Widget del asistente Lula (texto y voz). Se carga en todas las páginas públicas. #}
 <div class="lula" id="lula" data-api="{{ url_for('asistente_mensaje') }}" data-historial="{{ url_for('asistente_historial') }}"
-     data-reiniciar="{{ url_for('asistente_reiniciar') }}" data-csrf="{{ csrf_token() }}">
+     data-reiniciar="{{ url_for('asistente_reiniciar') }}" data-saludo-voz="{{ url_for('asistente_voz_saludo') }}" data-csrf="{{ csrf_token() }}">
   <button type="button" class="lula-fab" id="lula-abrir" aria-controls="lula-panel" aria-expanded="false">
     <i class="fa-solid fa-comment-dots" aria-hidden="true"></i>
     <span>¿Te ayudo?</span>
@@ -32,7 +32,7 @@
     </div>
 
     <form class="lula-form" id="lula-form" autocomplete="off">
-      <button type="button" class="lula-mic" id="lula-mic" aria-label="Hablar" title="Mantén la conversación por voz" hidden><i class="fa-solid fa-microphone"></i></button>
+      <button type="button" class="lula-mic" id="lula-mic" aria-label="Hablar con Lula por voz" aria-pressed="false" title="Hablar con Lula" hidden><i class="fa-solid fa-microphone"></i></button>
       <label for="lula-texto" class="visually-hidden">Escribe tu mensaje</label>
       <textarea id="lula-texto" rows="1" maxlength="1000" placeholder="Escribe o habla…" required></textarea>
       <button type="submit" class="lula-enviar" aria-label="Enviar"><i class="fa-solid fa-paper-plane"></i></button>

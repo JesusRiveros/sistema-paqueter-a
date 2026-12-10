@@ -1,14 +1,20 @@
-"""Avisos por correo al destinatario en cada cambio de estado.
+"""Avisos al cliente por correo y por WhatsApp en cada cambio de estado.
 
 Siempre se registran en la tabla `notificaciones`. Si SMTP_HOST está configurado en .env, además se
 envían. Sin SMTP quedan como 'registrado' (útil en desarrollo para ver qué se habría enviado).
-TODO (WhatsApp): agregar un canal con la API de WhatsApp Business o Twilio cuando haya cuenta.
+
+WhatsApp (Twilio): se activa con TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_WHATSAPP_DESDE.
+Se manda texto libre, que WhatsApp solo entrega dentro de las 24 h posteriores a que el cliente
+escribió al número (en el Sandbox: después de mandar "join <palabra>"). Para avisar a cualquier
+cliente sin que escriba primero hay que registrar plantillas aprobadas por Meta (Content API).
 """
 import logging
 import os
+import re
 import smtplib
 from email.message import EmailMessage
 
+import requests
 from flask import current_app, url_for
 
 import db
@@ -54,9 +60,53 @@ def _enviar_smtp(para, asunto, cuerpo):
         return 'error'
 
 
+def _whatsapp_config():
+    return {'sid': os.getenv('TWILIO_ACCOUNT_SID', ''), 'token': os.getenv('TWILIO_AUTH_TOKEN', ''),
+            'desde': os.getenv('TWILIO_WHATSAPP_DESDE', ''), 'prefijo': os.getenv('WHATSAPP_PREFIJO_MX') or '+52'}
+
+
+def whatsapp_activo():
+    c = _whatsapp_config()
+    return bool(c['sid'] and c['token'] and c['desde'])
+
+
+def _numero_whatsapp(telefono):
+    """10 dígitos de México → whatsapp:+52XXXXXXXXXX (o el prefijo de WHATSAPP_PREFIJO_MX)."""
+    digitos = re.sub(r'\D', '', telefono or '')
+    if len(digitos) == 12 and digitos.startswith('52'):
+        digitos = digitos[2:]
+    if len(digitos) != 10:
+        return None
+    return f"whatsapp:{_whatsapp_config()['prefijo']}{digitos}"
+
+
+def _enviar_whatsapp(guia, telefono, texto):
+    """Manda el aviso por WhatsApp y lo registra. Sin configuración no hace nada."""
+    if not whatsapp_activo():
+        return None
+    para = _numero_whatsapp(telefono)
+    if not para:
+        return None
+    c = _whatsapp_config()
+    desde = c['desde'] if c['desde'].startswith('whatsapp:') else f"whatsapp:{c['desde']}"
+    try:
+        r = requests.post(f"https://api.twilio.com/2010-04-01/Accounts/{c['sid']}/Messages.json",
+                          data={'From': desde, 'To': para, 'Body': texto[:1500]},
+                          auth=(c['sid'], c['token']), timeout=10)
+        estado = 'enviado' if r.status_code in (200, 201) else 'error'
+        if estado == 'error':
+            log.error('Twilio rechazó el WhatsApp a %s (%s): %s', para, r.status_code, r.text[:300])
+    except requests.RequestException as e:
+        log.error('No se pudo enviar WhatsApp a %s: %s', para, e)
+        estado = 'error'
+    db.sa.session.add(Notificacion(guia=guia, para=para, asunto='WhatsApp', cuerpo=texto, estado=estado))
+    db.sa.session.commit()
+    return estado
+
+
 def notificar(guia, tipo, detalle=''):
     envio = db.obtener_envio_modelo(guia)
-    if not envio or not envio.correo_destinatario or tipo not in PLANTILLAS:
+    if not envio or tipo not in PLANTILLAS:
         return None
     base = current_app.config['PUBLIC_BASE_URL'] or ''
     url = (base + url_for('rastreo', guia=guia)) if base else url_for('rastreo', guia=guia, _external=True)
@@ -66,9 +116,12 @@ def notificar(guia, tipo, detalle=''):
              'fecha_min': cot.get('fecha_min', ''), 'fecha_max': cot.get('fecha_max', ''), 'url': url,
              'detalle': detalle}
     asunto, cuerpo = (t.format(**datos) for t in PLANTILLAS[tipo])
-    estado = _enviar_smtp(envio.correo_destinatario, asunto, cuerpo)
-    db.sa.session.add(Notificacion(guia=guia, para=envio.correo_destinatario, asunto=asunto, cuerpo=cuerpo, estado=estado))
-    db.sa.session.commit()
+    estado = None
+    if envio.correo_destinatario:
+        estado = _enviar_smtp(envio.correo_destinatario, asunto, cuerpo)
+        db.sa.session.add(Notificacion(guia=guia, para=envio.correo_destinatario, asunto=asunto, cuerpo=cuerpo, estado=estado))
+        db.sa.session.commit()
+    _enviar_whatsapp(guia, envio.destinatario.get('telefono'), f'*Balula Express*\n{cuerpo}')
     return estado
 
 
@@ -99,6 +152,7 @@ def notificar_caso(caso):
     estado = _enviar_smtp(para, asunto, cuerpo)
     db.sa.session.add(Notificacion(guia=caso.guia, para=para, asunto=asunto, cuerpo=cuerpo, estado=estado))
     db.sa.session.commit()
+    _enviar_whatsapp(caso.guia, caso.cliente_telefono, f'*Balula Express · {asunto}*\n{cuerpo}')
     return estado
 
 

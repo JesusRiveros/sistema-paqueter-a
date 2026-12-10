@@ -11,7 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # ANTES de importar la app (load_dotenv no sobrescribe variables que ya existen).
 for _var in ('GOOGLE_MAPS_API_KEY', 'ANTHROPIC_API_KEY',            # nunca llamar a Google ni a Claude
              'STRIPE_SECRET_KEY', 'STRIPE_PUBLISHABLE_KEY', 'STRIPE_WEBHOOK_SECRET',  # ni a Stripe
-             'TWILIO_AUTH_TOKEN', 'TWILIO_NUMERO_HUMANO',
+             'TWILIO_AUTH_TOKEN', 'TWILIO_NUMERO_HUMANO', 'TWILIO_ACCOUNT_SID', 'TWILIO_WHATSAPP_DESDE',
+             'TELNYX_PUBLIC_KEY', 'VOZ_NUMERO_HUMANO', 'GOOGLE_TTS_API_KEY',
              'SMTP_HOST', 'SMTP_USUARIO', 'SMTP_PASSWORD',            # ni mandar correos
              'PUBLIC_BASE_URL'):
     os.environ[_var] = ''
