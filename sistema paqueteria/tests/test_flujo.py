@@ -47,7 +47,7 @@ def test_validacion_del_servidor(client, csrf):
 def test_desglose_coincide_con_total(client, csrf):
     client.post('/app/calculate', data={'_csrf': csrf, **FORM_PASO1})
     html = client.get('/app/cotizacion').get_data(as_text=True)
-    for importe in ['$250.00', '$10.00', '$25.00', '$20.00', '$5.00', '$310.00']:
+    for importe in ['$250.00', '$10.00', '$25.00', '$30.00', '$5.00', '$320.00']:
         assert importe in html
 
 

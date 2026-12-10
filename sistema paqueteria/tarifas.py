@@ -19,7 +19,7 @@ DISTANCIA_TARIFAS = [
 
 KG_INCLUIDOS = 1              # el costo base incluye el primer kilo
 COSTO_POR_KG_EXTRA = 10       # MXN por cada kg facturable adicional
-COSTO_ENVIO_EXPRES = 20       # MXN
+COSTO_ENVIO_EXPRES = 30       # MXN
 COSTO_CO2 = 5                 # MXN, aportación para reforestar
 FACTOR_VOLUMETRICO = 5000     # cm³ / kg (estándar de la industria)
 FACTOR_CO2_KG_KM = 0.21 / 1000  # kg de CO₂ por kg transportado por km

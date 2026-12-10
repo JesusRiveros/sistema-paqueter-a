@@ -146,7 +146,7 @@ def test_cotizar_por_chat_usa_las_tarifas_reales(client, csrf, claude, monkeypat
     )
     enviar(client, csrf, 'cotiza 2 kg de cdmx a gdl rápido')
     datos = json.loads(falso.llamadas[1]['messages'][-1]['content'][0]['content'])
-    assert datos['precio_total_mxn'] == 250 + 10 + 20
+    assert datos['precio_total_mxn'] == 250 + 10 + 30
 
 
 def test_queja_registra_folio(client, csrf, claude, app):

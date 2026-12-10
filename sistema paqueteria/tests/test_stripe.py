@@ -103,12 +103,12 @@ def test_checkout_en_mxn_con_aviso_de_prueba(client, csrf, app, stripe_falso):
     assert r.status_code == 303 and r.location.startswith('https://checkout.stripe.com/')
     _, params, opciones = stripe_falso.llamadas[0]
     item = params['line_items'][0]['price_data']
-    assert params['currency'] == 'mxn' and item['currency'] == 'mxn' and item['unit_amount'] == 31000
+    assert params['currency'] == 'mxn' and item['currency'] == 'mxn' and item['unit_amount'] == 32000
     assert params['customer_email'] == 'remitente@ejemplo.com'
     assert '{CHECKOUT_SESSION_ID}' in params['success_url'] and opciones['idempotency_key'].startswith('pedido-')
     with app.app_context():
         pedido = sa.session.get(Pedido, params['metadata']['pedido_id'])
-        assert pedido.estado == 'pendiente' and pedido.total == 310.0
+        assert pedido.estado == 'pendiente' and pedido.total == 320.0
 
 
 def test_cupon_se_aplica_antes_de_cobrar(client, csrf, app, stripe_falso):
@@ -118,7 +118,7 @@ def test_cupon_se_aplica_antes_de_cobrar(client, csrf, app, stripe_falso):
     hasta_pago(client, csrf)
     client.post('/app/cupon', data={'_csrf': csrf, 'codigo': codigo})
     client.post('/app/procesar_pago', data={'_csrf': csrf})
-    assert stripe_falso.llamadas[0][1]['line_items'][0]['price_data']['unit_amount'] == 24800  # 310 - 20%
+    assert stripe_falso.llamadas[0][1]['line_items'][0]['price_data']['unit_amount'] == 25600  # 320 - 20%
     sid = list(stripe_falso.sesiones)[0]
     client.get(f'/app/pago/exito?session_id={sid}')
     with app.app_context():
@@ -132,7 +132,7 @@ def test_regreso_de_stripe_crea_envio_con_id_de_pago(client, csrf, app, stripe_f
     guia = r.location.rsplit('/', 1)[1]
     with app.app_context():
         e = db.obtener_envio_modelo(guia)
-        assert e.metodo_pago == 'stripe' and e.stripe_payment_intent == 'pi_test_1' and e.total == 310.0
+        assert e.metodo_pago == 'stripe' and e.stripe_payment_intent == 'pi_test_1' and e.total == 320.0
     assert client.get(f'/app/guia/{guia}.pdf').mimetype == 'application/pdf'
 
 

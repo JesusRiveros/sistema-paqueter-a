@@ -18,7 +18,7 @@ def test_tarifa_base_por_distancia(km, esperado):
 
 def test_el_total_es_la_suma_del_desglose():
     c = cotizar(distancia_km=540, peso=2, largo=30, ancho=20, alto=15, caja='shoes', tipo_envio='fast', compensar_co2=True)
-    assert c.total == 250 + 10 + 25 + 20 + 5
+    assert c.total == 250 + 10 + 25 + 30 + 5
     assert c.total == sum(x['importe'] for x in c.conceptos)
 
 

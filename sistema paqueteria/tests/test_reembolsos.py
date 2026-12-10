@@ -317,7 +317,7 @@ def test_cupon_se_usa_al_pagar_una_sola_vez(client, csrf, app):
     guia = client.post('/app/checkout', data={'_csrf': csrf, 'resultado': 'success'}).location.rsplit('/', 1)[1]
     with app.app_context():
         e = db.obtener_envio_modelo(guia)
-        assert e.total == 248.0  # 310 - 20%
+        assert e.total == 256.0  # 320 - 20%
         assert sa.session.get(Cupon, codigo).usado_en_guia == guia
     hasta_pago(client, csrf)
     r = client.post('/app/cupon', data={'_csrf': csrf, 'codigo': codigo}, follow_redirects=True)
