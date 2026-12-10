@@ -410,6 +410,9 @@ img { max-width: 100%; height: auto; }
   .lula { right: 12px; bottom: 12px; }
   .lula-fab span { display: none; }
   .lula-panel { position: fixed; inset: auto 8px 80px 8px; width: auto; height: calc(100vh - 100px); }
+  /* En llamada, Lula ocupa poco para que se vea cómo avanza el cotizador */
+  .lula.en-llamada .lula-panel { height: min(300px, 45vh); }
+  .lula.en-llamada .lula-sugerencias, .lula.en-llamada .lula-legal { display: none; }
 }
 .lula-mic { border: 1px solid var(--b-200); width: 42px; height: 42px; border-radius: 50%; background: #fff; color: var(--b-600); flex: none; transition: all .15s; }
 .lula-mic:hover { background: var(--b-50); }

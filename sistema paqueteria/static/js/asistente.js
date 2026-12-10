@@ -1,4 +1,4 @@
-/* Balula Express — widget del asistente Lula (chat de texto y conversación por voz) */
+/* Balula Express — widget del asistente Lula (chat de texto y conversación por voz en tiempo real) */
 (function () {
   'use strict';
   var raiz = document.getElementById('lula');
@@ -8,13 +8,12 @@
   var panel = $('lula-panel'), lista = $('lula-mensajes'), form = $('lula-form'), entrada = $('lula-texto');
   var abrirBtn = $('lula-abrir');
   var cargado = false, ocupado = false;
-  var hablarRespuesta = function () {};  // se reemplaza en la sección de voz
   var pagina = raiz.dataset.pagina || '', guiaPagina = raiz.dataset.guia || '';
   var SALUDO = pagina === 'rastreo' && guiaPagina
     ? '¡Hola! Soy Lula 👋 Veo que estás revisando la guía ' + guiaPagina + '. ¿Te ayudo con algo de este envío?'
     : pagina === 'cotizador'
       ? '¡Hola! Soy Lula 👋 Dime qué quieres enviar, de dónde a dónde, y yo lleno el cotizador por ti.'
-      : '¡Hola! Soy Lula, de Balula Express 👋 ¿En qué te puedo ayudar hoy? Puedo rastrear tu paquete, cotizar un envío o ayudarte con cualquier problema.';
+      : '¡Hola! Soy Lula, de Balula Express 👋 ¿En qué te puedo ayudar hoy? Puedo rastrear tu paquete, cotizar y hacer tu envío, o ayudarte con cualquier problema.';
   var CLAVE_REABRIR = 'lula-reabrir';
 
   function escapar(t) {
@@ -84,10 +83,17 @@
     abrirBtn.focus();
   }
 
-  function enviar(texto, canal) {
-    canal = canal || 'web';
+  function contextoPagina(extra) {
+    var c = { pagina: pagina, guia: guiaPagina };
+    for (var k in (extra || {})) c[k] = extra[k];
+    return c;
+  }
+
+  // Chat de texto: una respuesta completa por mensaje.
+  function enviar(texto) {
     texto = (texto || '').trim();
     if (!texto || ocupado) return;
+    if (conversacion) { enviarEnVivo(texto); entrada.value = ''; ajustarAltura(); return; }
     ocupado = true;
     $('lula-sugerencias').hidden = true;
     burbuja('cliente', texto);
@@ -98,36 +104,38 @@
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': raiz.dataset.csrf },
-      body: JSON.stringify({ texto: texto, canal: canal, contexto: { pagina: pagina, guia: guiaPagina } })
+      body: JSON.stringify({ texto: texto, canal: 'web', contexto: contextoPagina() })
     })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         escribiendo(false);
-        if (!d.ok) {
-          var err = d.error || 'No pude responder. Intenta de nuevo.';
-          burbuja('asistente', err, 'error');
-          if (canal === 'voz') hablarRespuesta(err, null);
-          return;
-        }
+        if (!d.ok) { burbuja('asistente', d.error || 'No pude responder. Intenta de nuevo.', 'error'); return; }
         burbuja('asistente', d.texto);
         if (d.escalado) burbuja('asistente', 'Tu caso ya está con una persona del equipo.', 'nota');
         (d.acciones || []).forEach(aplicarAccion);
-        if (canal === 'voz') hablarRespuesta(d.texto, d.audio);
       })
       .catch(function () {
         escribiendo(false);
         burbuja('asistente', 'Parece que se perdió la conexión. Revisa tu internet e intenta de nuevo.', 'error');
-        if (canal === 'voz') hablarRespuesta('Se perdió la conexión, ¿me lo repites?', null);
       })
-      .finally(function () { ocupado = false; if (canal !== 'voz') entrada.focus(); });
+      .finally(function () { ocupado = false; entrada.focus(); });
   }
 
-  // Acciones que pide Lula al sitio (p. ej. llenar el cotizador con lo que se cotizó en el chat).
+  // ------------------------------------------------------------------ Acciones de Lula en el sitio
+  // Lula puede llenar el cotizador, pasar a la cotización final y llenar los datos de envío. Lo hace
+  // enviando los mismos formularios que llenaría el cliente (el servidor valida todo igual) y cambiando
+  // solo el contenido de la página, para que la conversación por voz no se corte. Nunca paga: el pago
+  // lo hace el cliente con su propio toque en «Pagar».
+  var colaAcciones = Promise.resolve();
+
   function aplicarAccion(a) {
-    if (!a || a.tipo !== 'cotizador') return;
-    if (window.balulaCotizador) {           // ya está en el cotizador: se llena en vivo
+    if (!a) return;
+    if (a.tipo === 'resultado') { colaAcciones = colaAcciones.then(function () { return enviarFormulario(raiz.dataset.calcular, a.campos); }); return; }
+    if (a.tipo === 'contactos') { colaAcciones = colaAcciones.then(function () { return enviarFormulario(raiz.dataset.completar, a.campos); }); return; }
+    if (a.tipo !== 'cotizador') return;
+    if (window.balulaCotizador && document.getElementById('form-cotizar')) {  // ya está en el cotizador
       window.balulaCotizador.llenar(a.datos || {});
-      burbuja('asistente', 'Listo, llené el cotizador con estos datos. Elige el empaque y cómo nos entregas el paquete.', 'nota');
+      burbuja('asistente', 'Listo, llené el cotizador con estos datos.', 'nota');
       return;
     }
     if (!/^\/app\/\?/.test(a.url || '')) return;  // solo enlaces internos al cotizador
@@ -142,6 +150,56 @@
     lista.appendChild(div);
     lista.scrollTop = lista.scrollHeight;
   }
+
+  function enviarFormulario(url, campos) {
+    if (!url || !campos) return Promise.resolve();
+    var datos = new FormData();
+    datos.append('_csrf', raiz.dataset.csrf);
+    Object.keys(campos).forEach(function (k) { datos.append(k, campos[k] == null ? '' : String(campos[k])); });
+    return fetch(url, { method: 'POST', body: datos, credentials: 'same-origin' })
+      .then(function (r) { return r.text().then(function (html) { cambiarPagina(html, r.url); }); })
+      .catch(function () { burbuja('asistente', 'No pude abrir el siguiente paso. Revisa tu conexión.', 'error'); });
+  }
+
+  function cambiarPagina(html, url) {
+    var doc = new DOMParser().parseFromString(html, 'text/html');
+    var nuevo = doc.getElementById('contenido'), actual = document.getElementById('contenido');
+    if (!nuevo || !actual) { window.location.href = url; return; }
+    actual.innerHTML = nuevo.innerHTML;
+    document.title = doc.title;
+    document.body.className = doc.body.className;
+    var pieNuevo = doc.querySelector('body > footer'), pieActual = document.querySelector('body > footer');
+    if (pieNuevo && pieActual) pieActual.replaceWith(document.importNode(pieNuevo, true));
+    var lulaNueva = doc.getElementById('lula');
+    if (lulaNueva) {
+      pagina = lulaNueva.dataset.pagina || '';
+      guiaPagina = lulaNueva.dataset.guia || '';
+      raiz.dataset.csrf = lulaNueva.dataset.csrf || raiz.dataset.csrf;
+    }
+    try { if (url && url !== location.href) history.pushState({ lula: true }, '', url); } catch (e) { /* nada */ }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    correrScripts(doc);
+  }
+
+  // Los <script> de la página nueva (p. ej. el mapa de la cotización) no corren solos al cambiar el contenido.
+  function correrScripts(doc) {
+    var cargados = Array.prototype.map.call(document.scripts, function (s) { return s.getAttribute('src'); });
+    Array.prototype.forEach.call(doc.body.querySelectorAll('script'), function (viejo) {
+      if (viejo.closest('#lula')) return;
+      var src = viejo.getAttribute('src');
+      if (src && cargados.indexOf(src) >= 0) return;
+      if (src && /maps\.googleapis\.com/.test(src) && window.google && window.google.maps) {
+        var cb = (src.match(/[?&]callback=([\w.]+)/) || [])[1];  // Maps ya está cargado: solo llamar al callback
+        setTimeout(function () { if (cb && typeof window[cb] === 'function') window[cb](); }, 0);
+        return;
+      }
+      var s = document.createElement('script');
+      if (src) { s.src = src; s.async = true; } else { s.textContent = viejo.textContent; }
+      document.body.appendChild(s);
+    });
+  }
+
+  window.addEventListener('popstate', function (e) { if (e.state && e.state.lula) location.reload(); });
 
   function ajustarAltura() {
     entrada.style.height = 'auto';
@@ -165,17 +223,24 @@
     if (b) enviar(b.dataset.texto);
   });
 
-  // ------------------------------------------------------------------ Voz: conversación continua
-  // Un clic al micrófono inicia la conversación: Lula escucha, responde en voz alta y vuelve a escuchar
-  // sola, hasta que se vuelve a tocar el micrófono o se cierra el chat. Tocarlo mientras Lula habla la
-  // interrumpe. Voz a texto: Web Speech API del navegador. Texto a voz: audio natural del servidor
-  // (Google) si está configurado; si no, la mejor voz en español del navegador.
+  // ------------------------------------------------------------------ Voz: conversación tipo llamada
+  // Un toque al micrófono inicia la llamada. El micrófono queda abierto todo el tiempo:
+  //  - Lula responde en tiempo real: empieza a hablar con la primera frase mientras escribe el resto, y
+  //    dice algo corto ("dame un segundo") mientras hace tareas (cotizar, llenar datos, pasar de paso).
+  //  - Si el cliente habla mientras ella habla, se calla y lo escucha. Lo que estaba haciendo termina en
+  //    segundo plano (los pasos del cotizador se completan igual) y luego atiende lo nuevo.
+  // Voz a texto: Web Speech API del navegador. Texto a voz: audio natural del servidor (Google), frase por
+  // frase; si no está configurado, la mejor voz en español del navegador.
   var Reconocimiento = window.SpeechRecognition || window.webkitSpeechRecognition;
   var sintesis = window.speechSynthesis;
   var micBtn = $('lula-mic'), vozBtn = $('lula-voz');
-  var reconocedor = null, conversacion = false, estado = 'inactivo', saludoDado = false;
-  var audioActual = null, vigilante = null, temporizadorSilencio = null, reintentos = 0;
-  var SILENCIO_MS = 1400;
+  var conversacion = false, estado = 'inactivo';
+  var reconocedor = null, escuchandoMic = false, reinicios = 0;
+  var dichoFinal = '', dichoParcial = '', temporizadorSilencio = null;
+  var SILENCIO_MS = 1000;
+  var reproductor = new Audio();       // un solo reproductor: los celulares lo "desbloquean" con el primer toque
+  var cola = [], sonando = false, vigilante = null, recienDicho = '', finDeHabla = 0;
+  var turnoActual = null, cadenaTurnos = Promise.resolve(), fueInterrumpida = false;
   var voces = [];
 
   function cargarVoces() { if (sintesis) voces = sintesis.getVoices(); }
@@ -204,86 +269,113 @@
 
   function ponerEstado(nuevo) {
     estado = nuevo;
-    var textos = { escuchando: 'Te escucho…', pensando: 'Pensando…', hablando: 'Hablando… (toca el micrófono para interrumpir)' };
-    $('lula-estado').textContent = textos[nuevo] || (conversacion ? 'Conversación por voz activa' : 'Atención a clientes · en línea');
+    var textos = { escuchando: 'Te escucho…', pensando: 'Trabajando en ello…', hablando: 'Hablando… (puedes interrumpirla)' };
+    $('lula-estado').textContent = conversacion ? (textos[nuevo] || 'Llamada activa') : 'Atención a clientes · en línea';
+    raiz.classList.toggle('en-llamada', conversacion);
     micBtn.classList.toggle('activo', conversacion);
     micBtn.setAttribute('aria-pressed', conversacion ? 'true' : 'false');
-    micBtn.title = !conversacion ? 'Hablar con Lula' : (nuevo === 'hablando' ? 'Interrumpir a Lula' : 'Terminar conversación por voz');
+    micBtn.title = conversacion ? 'Terminar la llamada con Lula' : 'Hablar con Lula';
     vozBtn.classList.toggle('activo', conversacion);
-    $('lula-escuchando').hidden = nuevo !== 'escuchando';
+    $('lula-escuchando').hidden = !(conversacion && nuevo === 'escuchando');
+  }
+
+  // ----- Reproducción frase por frase
+  function encolarFrase(texto, url) {
+    var item = { texto: texto, audio: null };
+    if (url) {  // se descarga ya, mientras suena la frase anterior
+      item.audio = fetch(url, { credentials: 'same-origin' })
+        .then(function (r) { if (!r.ok) throw new Error('audio'); return r.blob(); })
+        .then(function (b) { return URL.createObjectURL(b); })
+        .catch(function () { return null; });
+    }
+    cola.push(item);
+    siguienteFrase();
+  }
+
+  function siguienteFrase() {
+    if (sonando || !conversacion) return;
+    var item = cola.shift();
+    if (!item) {
+      if (!turnoActual || turnoActual.terminado) ponerEstado('escuchando');
+      else ponerEstado('pensando');
+      return;
+    }
+    sonando = true;
+    ponerEstado('hablando');
+    recienDicho = (recienDicho + ' ' + item.texto).slice(-600);
+    var listo = function () { clearTimeout(vigilante); sonando = false; finDeHabla = Date.now(); siguienteFrase(); };
+    (item.audio || Promise.resolve(null)).then(function (blobUrl) {
+      if (!sonando) return;  // la interrumpieron mientras se descargaba
+      if (!blobUrl) { hablarConNavegador(item.texto, listo); return; }
+      reproductor.onended = function () { URL.revokeObjectURL(blobUrl); listo(); };
+      reproductor.onerror = function () { hablarConNavegador(item.texto, listo); };
+      reproductor.src = blobUrl;
+      var p = reproductor.play();
+      if (p && p.catch) p.catch(function () { hablarConNavegador(item.texto, listo); });
+      vigilante = setTimeout(listo, 4000 + item.texto.length * 120);  // por si el audio nunca avisa que terminó
+    });
+  }
+
+  function hablarConNavegador(texto, alTerminar) {
+    if (!sintesis) { alTerminar(); return; }
+    var u = new SpeechSynthesisUtterance(textoParaHablar(texto));
+    var v = vozPreferida();
+    if (v) u.voice = v;
+    u.lang = v ? v.lang : 'es-MX';
+    u.rate = 1.05;
+    u.onend = u.onerror = alTerminar;
+    sintesis.speak(u);
+    clearTimeout(vigilante);
+    vigilante = setTimeout(alTerminar, 4000 + texto.length * 120);
   }
 
   function callar() {
     clearTimeout(vigilante);
-    if (audioActual) { audioActual.onended = audioActual.onerror = null; audioActual.pause(); audioActual = null; }
+    cola = [];
+    sonando = false;
+    reproductor.onended = reproductor.onerror = null;
+    try { reproductor.pause(); } catch (e) { /* nada */ }
     if (sintesis) sintesis.cancel();
   }
 
-  // Cuando Lula termina de hablar, si la conversación sigue, vuelve a escuchar.
-  function alTerminarDeHablar() {
-    clearTimeout(vigilante);
-    audioActual = null;
-    if (conversacion) setTimeout(escuchar, 250); else ponerEstado('inactivo');
+  // ----- Escucha continua (también mientras Lula habla, para poder interrumpirla)
+  function normalizar(t) {
+    return (t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ñ ]/g, ' ');
   }
 
-  function hablarConNavegador(texto) {
-    if (!sintesis) { alTerminarDeHablar(); return; }
-    sintesis.cancel();
-    // Por frases: Chrome deja de hablar a media oración en textos largos y nunca avisa que terminó.
-    var frases = textoParaHablar(texto).match(/[^.!?¿¡]+[.!?]*|[¿¡][^?!]+[?!]/g) || [texto];
-    var v = vozPreferida();
-    frases.forEach(function (f, i) {
-      var u = new SpeechSynthesisUtterance(f.trim());
-      if (v) u.voice = v;
-      u.lang = v ? v.lang : 'es-MX';
-      u.rate = 1.05;
-      if (i === frases.length - 1) u.onend = u.onerror = alTerminarDeHablar;
-      sintesis.speak(u);
-    });
-    vigilante = setTimeout(alTerminarDeHablar, 4000 + texto.length * 90);  // por si el navegador no avisa
+  // En bocina, el micrófono puede oír a la propia Lula: si lo "escuchado" son sus mismas palabras, se ignora.
+  function esEco(t) {
+    var palabras = normalizar(t).split(/\s+/).filter(function (w) { return w.length > 2; });
+    if (palabras.length < 2) return true;
+    var dicho = ' ' + normalizar(recienDicho) + ' ';
+    var iguales = palabras.filter(function (w) { return dicho.indexOf(' ' + w + ' ') >= 0; }).length;
+    return iguales / palabras.length >= 0.6;
   }
 
-  function hablar(texto, audioB64) {
-    callar();
-    ponerEstado('hablando');
-    if (!audioB64) { hablarConNavegador(texto); return; }
-    audioActual = new Audio('data:audio/mpeg;base64,' + audioB64);
-    audioActual.onended = alTerminarDeHablar;
-    audioActual.onerror = function () { audioActual = null; hablarConNavegador(texto); };
-    var p = audioActual.play();
-    if (p && p.catch) p.catch(function () { if (audioActual) { audioActual = null; hablarConNavegador(texto); } });
-  }
-
-  function escuchar() {
-    if (!Reconocimiento || !conversacion || estado === 'escuchando') return;
-    callar();
-    var final = '', parcial = '', enviado = false;
+  function abrirMicrofono() {
+    if (!Reconocimiento || !conversacion || escuchandoMic) return;
     reconocedor = new Reconocimiento();
     reconocedor.lang = 'es-MX';
     reconocedor.interimResults = true;
-    reconocedor.continuous = true;   // no se corta en la primera pausa
-    ponerEstado('escuchando');
-    $('lula-parcial').textContent = 'Te escucho…';
-
-    function enviarLoDicho() {
-      var dicho = (final + ' ' + parcial).trim();
-      if (!dicho || enviado) return;
-      enviado = true;
-      try { reconocedor.stop(); } catch (e) { /* ya detenido */ }
-      ponerEstado('pensando');
-      enviar(dicho, 'voz');
-    }
-
+    reconocedor.continuous = true;
     reconocedor.onresult = function (e) {
-      parcial = '';
+      var finales = '', parcial = '';
       for (var i = e.resultIndex; i < e.results.length; i++) {
-        if (e.results[i].isFinal) final += e.results[i][0].transcript + ' ';
+        if (e.results[i].isFinal) finales += e.results[i][0].transcript + ' ';
         else parcial += e.results[i][0].transcript;
       }
-      reintentos = 0;
-      $('lula-parcial').textContent = (final + parcial).trim() || 'Te escucho…';
+      reinicios = 0;
+      var hablaLula = estado === 'hablando';
+      if ((hablaLula || Date.now() - finDeHabla < 1500) && esEco(finales + parcial)) return;  // Lula oyéndose a sí misma
+      if (hablaLula) interrumpir();             // el cliente habla encima: Lula se calla y escucha
+      dichoFinal += finales;
+      dichoParcial = parcial;
+      var todo = (dichoFinal + dichoParcial).trim();
+      if (!todo) return;
+      $('lula-parcial').textContent = todo;
+      if (estado !== 'pensando') ponerEstado('escuchando');
       clearTimeout(temporizadorSilencio);
-      temporizadorSilencio = setTimeout(enviarLoDicho, SILENCIO_MS);  // terminó de hablar
+      temporizadorSilencio = setTimeout(terminoDeHablar, SILENCIO_MS);
     };
     reconocedor.onerror = function (e) {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
@@ -292,53 +384,139 @@
       }
     };
     reconocedor.onend = function () {
-      clearTimeout(temporizadorSilencio);
-      if (enviado || !conversacion) return;
-      if ((final + parcial).trim()) { enviarLoDicho(); return; }
-      // Silencio o corte del navegador: volver a escuchar (con freno para no ciclar sin fin).
-      estado = 'inactivo';
-      if (++reintentos <= 20) setTimeout(escuchar, 300);
-      else { terminarConversacion(); burbuja('asistente', 'Pausé la conversación por voz. Toca el micrófono cuando quieras seguir.', 'nota'); }
+      escuchandoMic = false;
+      if (!conversacion) return;
+      // El navegador corta la escucha cada tanto (sobre todo en Android): se vuelve a abrir sola.
+      if (++reinicios <= 60) setTimeout(abrirMicrofono, 150);
+      else { terminarConversacion(); burbuja('asistente', 'Pausé la llamada por falta de actividad. Toca el micrófono cuando quieras seguir.', 'nota'); }
     };
-    try { reconocedor.start(); } catch (err) { estado = 'inactivo'; setTimeout(escuchar, 500); }
+    try { reconocedor.start(); escuchandoMic = true; } catch (err) { setTimeout(abrirMicrofono, 400); }
   }
 
+  function terminoDeHablar() {
+    var dicho = (dichoFinal + ' ' + dichoParcial).trim();
+    dichoFinal = dichoParcial = '';
+    $('lula-parcial').textContent = 'Te escucho…';
+    if (dicho.length < 2) return;
+    enviarEnVivo(dicho);
+  }
+
+  function interrumpir() {
+    if (turnoActual) turnoActual.silenciado = true;
+    fueInterrumpida = true;
+    callar();
+    ponerEstado('escuchando');
+  }
+
+  // ----- Un turno en tiempo real (la respuesta llega por partes)
+  function enviarEnVivo(texto) {
+    $('lula-sugerencias').hidden = true;
+    burbuja('cliente', texto);
+    if (turnoActual && !turnoActual.terminado) interrumpir();  // habló antes de que Lula terminara
+    cadenaTurnos = cadenaTurnos.then(function () { return turno(texto); });
+  }
+
+  function turno(texto) {
+    var t = { silenciado: false, terminado: false, globo: null, texto: '' };
+    turnoActual = t;
+    if (!sonando) ponerEstado('pensando');
+    escribiendo(true);
+    var extra = fueInterrumpida ? { interrumpido: true } : {};
+    fueInterrumpida = false;
+
+    function procesar(ev) {
+      if (ev.tipo === 'texto') {
+        escribiendo(false);
+        t.texto += ev.texto;
+        if (!t.globo) t.globo = burbuja('asistente', '');
+        t.globo.innerHTML = formatear(t.texto.trim());
+        lista.scrollTop = lista.scrollHeight;
+      } else if (ev.tipo === 'frase') {
+        if (!t.silenciado && conversacion) encolarFrase(ev.texto, ev.audio);
+      } else if (ev.tipo === 'accion') {
+        aplicarAccion(ev.accion);
+      } else if (ev.tipo === 'fin') {
+        if (ev.escalado) burbuja('asistente', 'Tu caso ya está con una persona del equipo.', 'nota');
+        if (ev.error && !t.texto) falla('Tuve un problema para responder, ¿me lo repites?');
+      }
+    }
+
+    function falla(msg) {
+      escribiendo(false);
+      burbuja('asistente', msg, 'error');
+      if (!t.silenciado && conversacion) encolarFrase(msg, null);
+    }
+
+    return fetch(raiz.dataset.enVivo, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': raiz.dataset.csrf },
+      body: JSON.stringify({ texto: texto, contexto: contextoPagina(extra) })
+    }).then(function (r) {
+      if (!r.ok || !r.body || !/event-stream/.test(r.headers.get('Content-Type') || '')) {
+        return r.json().then(function (d) { falla(d.error || 'No pude responder. Intenta de nuevo.'); },
+                             function () { falla('No pude responder. Intenta de nuevo.'); });
+      }
+      var lector = r.body.getReader(), decodificador = new TextDecoder(), resto = '';
+      function leer() {
+        return lector.read().then(function (paso) {
+          resto += decodificador.decode(paso.value || new Uint8Array(), { stream: !paso.done });
+          var partes = resto.split('\n\n');
+          resto = partes.pop();
+          partes.forEach(function (p) {
+            var linea = p.split('\n').filter(function (l) { return l.indexOf('data: ') === 0; }).map(function (l) { return l.slice(6); }).join('');
+            if (!linea) return;
+            try { procesar(JSON.parse(linea)); } catch (e) { /* evento incompleto */ }
+          });
+          if (!paso.done) return leer();
+        });
+      }
+      return leer();
+    }).catch(function () {
+      falla('Se perdió la conexión, ¿me lo repites?');
+    }).then(function () {
+      escribiendo(false);
+      t.terminado = true;
+      if (!sonando && cola.length === 0 && conversacion) ponerEstado('escuchando');
+      return colaAcciones;
+    });
+  }
+
+  // ----- Inicio y fin de la llamada
   function iniciarConversacion() {
     conversacion = true;
-    reintentos = 0;
-    if (saludoDado) { escuchar(); return; }
-    saludoDado = true;
-    ponerEstado('pensando');
-    fetch(raiz.dataset.saludoVoz, { credentials: 'same-origin' })
-      .then(function (r) { return r.json(); })
-      .then(function (d) { if (conversacion) hablar(d.texto, d.audio); })
-      .catch(function () { if (conversacion) hablar('Hola, soy Lula. Te escucho, ¿en qué te ayudo?', null); });
+    reinicios = 0;
+    recienDicho = 'Hola, soy Lula. Te escucho, ¿en qué te ayudo?';
+    if (panel.hidden) abrir();
+    // El saludo suena en este mismo toque: así el celular permite que Lula hable durante toda la llamada.
+    sonando = true;
+    ponerEstado('hablando');
+    var listo = function () { clearTimeout(vigilante); sonando = false; abrirMicrofono(); siguienteFrase(); };
+    reproductor.onended = listo;
+    reproductor.onerror = function () { hablarConNavegador(recienDicho, listo); };
+    reproductor.src = raiz.dataset.saludoMp3;
+    var p = reproductor.play();
+    if (p && p.catch) p.catch(function () { if (sonando) hablarConNavegador(recienDicho, listo); });
+    vigilante = setTimeout(listo, 8000);
   }
 
   function terminarConversacion() {
     conversacion = false;
     clearTimeout(temporizadorSilencio);
+    dichoFinal = dichoParcial = '';
+    if (turnoActual) turnoActual.silenciado = true;
     if (reconocedor) { reconocedor.onend = null; try { reconocedor.abort(); } catch (e) { /* nada */ } }
+    escuchandoMic = false;
     callar();
     ponerEstado('inactivo');
   }
-  var detenerTodo = terminarConversacion;
-
-  // Respuesta de Lula a algo dicho por voz (la llama enviar()).
-  hablarRespuesta = function (texto, audio) {
-    if (conversacion) hablar(texto, audio); else ponerEstado('inactivo');
-  };
 
   if (Reconocimiento) {
     micBtn.hidden = false;
-    micBtn.addEventListener('click', function () {
-      if (!conversacion) { iniciarConversacion(); return; }
-      if (estado === 'hablando') { callar(); escuchar(); return; }  // interrumpir a Lula
-      terminarConversacion();
-    });
+    micBtn.addEventListener('click', function () { conversacion ? terminarConversacion() : iniciarConversacion(); });
     vozBtn.addEventListener('click', function () { conversacion ? terminarConversacion() : iniciarConversacion(); });
   }
-  $('lula-cerrar').addEventListener('click', detenerTodo);
+  $('lula-cerrar').addEventListener('click', terminarConversacion);
   // Al llegar al cotizador desde el botón de Lula, el chat sigue abierto donde se quedó.
   try {
     if (sessionStorage.getItem(CLAVE_REABRIR)) { sessionStorage.removeItem(CLAVE_REABRIR); abrir(); }

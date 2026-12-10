@@ -15,6 +15,9 @@ import functools
 import logging
 import os
 import re
+import secrets
+import threading
+import time
 
 import requests
 
@@ -93,6 +96,70 @@ def frase_fija(texto):
     if audio is None:
         _frase_fija.cache_clear()  # no guardar fallas
     return audio
+
+
+# ---------------------------------------------------------------- frases de una respuesta en vivo
+# El servidor registra cada frase que dice Lula y le da al navegador un enlace de un solo uso para su
+# audio. Así el audio de la primera frase se genera mientras Lula todavía escribe la segunda, y nadie
+# puede usar el sitio para convertir a voz un texto propio.
+_frases = {}
+_candado = threading.Lock()
+VIDA_FRASE_SEG = 600
+MAX_FRASES = 3000
+
+
+def registrar_frase(texto, audio_b64=None):
+    """Guarda una frase de Lula y devuelve su token (o None si no hay voz natural).
+
+    audio_b64: audio ya generado (frases fijas en caché), para que suene al instante."""
+    if not activa() or not (texto or '').strip():
+        return None
+    token = secrets.token_urlsafe(16)
+    ahora = time.time()
+    with _candado:
+        if len(_frases) >= MAX_FRASES:
+            for t in [t for t, f in _frases.items() if ahora - f['creada'] > VIDA_FRASE_SEG] or list(_frases)[:500]:
+                _frases.pop(t, None)
+        _frases[token] = {'texto': texto, 'creada': ahora, 'audio': a_bytes(audio_b64) if audio_b64 else None}
+    return token
+
+
+def audio_de_frase(token):
+    """MP3 de una frase registrada (se genera la primera vez que se pide). None si no existe o falló."""
+    with _candado:
+        frase = _frases.get(token)
+    if not frase or time.time() - frase['creada'] > VIDA_FRASE_SEG:
+        return None
+    if frase['audio'] is None:
+        b64 = sintetizar(frase['texto'])
+        if not b64:
+            return None
+        frase['audio'] = a_bytes(b64)
+    return frase['audio']
+
+
+RE_FIN_FRASE = re.compile(r'[.!?…:](?=\s)|\n')
+
+
+def separar_frases(buffer, final=False):
+    """Corta el texto que va llegando en frases completas. Devuelve (frases, lo que sobra)."""
+    frases = []
+    while True:
+        m = RE_FIN_FRASE.search(buffer)
+        if not m:
+            break
+        corte = m.end()
+        if len(buffer[:corte].strip()) < 12 and not final:  # "Va." sola se junta con lo que sigue
+            siguiente = RE_FIN_FRASE.search(buffer, corte)
+            if not siguiente:
+                break
+            corte = siguiente.end()
+        frases.append(buffer[:corte].strip())
+        buffer = buffer[corte:]
+    if final and buffer.strip():
+        frases.append(buffer.strip())
+        buffer = ''
+    return [f for f in frases if f], buffer
 
 
 def voces_disponibles(idioma):

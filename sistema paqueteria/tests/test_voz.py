@@ -71,7 +71,7 @@ def test_turno_responde_con_voz_y_sigue_escuchando(client, twilio, claude, app):
     llamar(client, '/voz/twilio/entrante', {})
     xml = llamar(client, '/voz/twilio/turno', {'SpeechResult': 'quiero rastrear mi paquete'}).get_data(as_text=True)
     assert '¿me dictas tu número de guía?' in xml and '<Gather' in xml
-    assert 'Canal: llamada telefónica' in falso.llamadas[0]['system']
+    assert 'Canal: llamada telefónica' in falso.llamadas[0]['system'][0]['text']
     assert falso.llamadas[0]['messages'][-1]['content'] == 'quiero rastrear mi paquete'
 
 
@@ -109,8 +109,8 @@ def test_chat_cambia_a_canal_voz(client, csrf, claude, app):
     falso = claude(respuesta(texto('Hola')), respuesta(texto('Hola de nuevo')))
     client.post('/api/asistente/mensaje', json={'texto': 'hola', 'canal': 'web'}, headers={'X-CSRF-Token': csrf})
     client.post('/api/asistente/mensaje', json={'texto': 'hola', 'canal': 'voz'}, headers={'X-CSRF-Token': csrf})
-    assert 'Canal: chat del sitio web' in falso.llamadas[0]['system']
-    assert 'Canal: voz' in falso.llamadas[1]['system']
+    assert 'Canal: chat del sitio web' in falso.llamadas[0]['system'][0]['text']
+    assert 'Canal: voz' in falso.llamadas[1]['system'][0]['text']
 
 
 def test_widget_tiene_microfono(client):

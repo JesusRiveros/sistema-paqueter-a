@@ -19,6 +19,7 @@ import anthropic
 from flask import current_app
 
 import db
+import formularios
 import geo
 import politicas
 import reembolsos
@@ -76,6 +77,9 @@ Datos y herramientas:
 Cotizar y la página donde está el cliente:
 - Para cotizar pide, una cosa a la vez: origen, destino, peso y medidas (largo, ancho y alto) y si lo quiere ecológico o rápido. Si no sabe las medidas exactas, acepta una estimación.
 - Cuando cotices con cotizar_envio, el sitio llena el cotizador con esos datos (o le muestra al cliente un botón para abrirlo ya lleno). Díselo en una frase y explícale que ahí elige el empaque y si nos entrega el paquete o lo recolectamos, y luego paga.
+- Si el cliente quiere hacer el envío, llévalo de principio a fin. Pregunta el empaque (su propia caja, o le vendemos sobre, caja chica, mediana o grande) y si recolectamos el paquete a domicilio o lo lleva a un centro autorizado; luego usa preparar_envio, que lo pasa a la cotización final.
+- Después pide los datos de quien envía (nombre, teléfono de 10 dígitos, correo, calle y número, colonia, ciudad, estado y código postal) y de quien recibe (lo mismo; su correo y unas referencias del domicilio son opcionales). Pídelos en pocos pasos, repite para confirmar y usa llenar_datos_de_envio. Si devuelve errores, pide solo lo que falta o está mal.
+- El pago lo hace siempre el cliente: tú no puedes pagar ni pedir datos de tarjeta. Cuando llegue a la página de pago, dile que por seguridad ese paso le toca a él: que revise el resumen y toque «Pagar». Si te pide que pagues tú, explícale lo mismo con amabilidad.
 - A veces el mensaje del cliente trae una nota "[Contexto del sitio]" con la página que está viendo. No la escribió el cliente: úsala solo para entender la situación. Si está viendo una guía y pregunta por "mi paquete" o "este envío", consulta esa guía sin pedírsela.
 
 Problemas, reembolsos y clientes molestos:
@@ -98,10 +102,14 @@ Antes de transferir, pide un teléfono de contacto si no lo tienes. En el resume
 
 CANAL_EXTRA = {
     'web': '\n\nCanal: chat del sitio web. Puedes usar saltos de línea; evita tablas y listas largas.',
-    'voz': ('\n\nCanal: voz. Lo que escribas se leerá en voz alta: nada de listas, viñetas, emojis, '
-            'símbolos ni enlaces. Di los números como se dicen ("doscientos cincuenta pesos"), '
-            'deletrea los números de guía en grupos cortos y confirma datos repitiéndolos.'),
-    'telefono': ('\n\nCanal: llamada telefónica. Lo que escribas se leerá en voz alta: nada de listas, '
+    'voz': ('\n\nCanal: voz, como una llamada. Lo que escribas se leerá en voz alta: nada de listas, viñetas, '
+            'emojis, símbolos ni enlaces. Di los números como se dicen ("doscientos cincuenta pesos"), '
+            'deletrea los números de guía en grupos cortos y confirma datos repitiéndolos. Antes de usar '
+            'una herramienta di una frase muy corta y natural (por ejemplo "Va, lo calculo" o "Dame un '
+            'segundo") para que el cliente no se quede en silencio. El cliente puede interrumpirte: si '
+            'cambia de tema, síguelo.'),
+    'telefono': ('\n\nCanal: llamada telefónica (no está en el sitio: no uses preparar_envio ni '
+                 'llenar_datos_de_envio; para contratar, invítalo a hacerlo en el sitio). Lo que escribas se leerá en voz alta: nada de listas, '
                  'viñetas, emojis, símbolos ni enlaces. Di los números como se dicen ("doscientos '
                  'cincuenta pesos"), deletrea los números de guía en grupos cortos y confirma datos '
                  'repitiéndolos.'),
@@ -111,6 +119,17 @@ CANAL_EXTRA = {
 # ---------------------------------------------------------------------------
 # Herramientas
 # ---------------------------------------------------------------------------
+
+def _persona(con_referencias):
+    campos = {k: {'type': 'string'} for k in ('nombre', 'telefono', 'correo', 'calle', 'colonia', 'ciudad', 'estado', 'cp')}
+    campos['telefono']['description'] = '10 dígitos.'
+    campos['cp']['description'] = 'Código postal de 5 dígitos.'
+    campos['correo']['description'] = ('Correo, o cadena vacía si no lo da.' if con_referencias
+                                       else 'Correo de quien envía (obligatorio: ahí llega el comprobante).')
+    if con_referencias:
+        campos['referencias'] = {'type': 'string', 'description': 'Referencias del domicilio, o cadena vacía.'}
+    return {'type': 'object', 'properties': campos, 'required': list(campos), 'additionalProperties': False}
+
 
 def _herramienta(nombre, descripcion, propiedades):
     return {
@@ -146,6 +165,30 @@ HERRAMIENTAS = [
             'alto_cm': {'type': 'number'},
             'tipo_envio': {'type': 'string', 'enum': ['eco', 'fast'],
                            'description': 'eco = ecológico (3 a 5 días hábiles), fast = rápido (1 a 2 días hábiles).'},
+        }),
+    _herramienta(
+        'preparar_envio',
+        'Cuando el cliente ya quiere hacer el envío: calcula el precio final con empaque, forma de entrega y compensación de CO2, y lleva el sitio a la cotización final.',
+        {
+            'origen': {'type': 'string', 'description': 'Dirección, colonia, ciudad o código postal de origen.'},
+            'destino': {'type': 'string', 'description': 'Dirección, colonia, ciudad o código postal de destino.'},
+            'peso_kg': {'type': 'number'},
+            'largo_cm': {'type': 'number'},
+            'ancho_cm': {'type': 'number'},
+            'alto_cm': {'type': 'number'},
+            'tipo_envio': {'type': 'string', 'enum': ['eco', 'fast']},
+            'empaque': {'type': 'string', 'enum': list(tarifas.CAJAS),
+                        'description': 'propia = su propia caja; small = sobre A4; books = caja chica; shoes = caja mediana; move = caja grande.'},
+            'entrega': {'type': 'string', 'enum': list(tarifas.TIPOS_ENTREGA),
+                        'description': 'recolector = recolectamos a domicilio; centro_autorizado = lo lleva a un centro.'},
+            'compensar_co2': {'type': 'boolean', 'description': 'Si quiere compensar las emisiones de CO2 de su envío.'},
+        }),
+    _herramienta(
+        'llenar_datos_de_envio',
+        'Valida y llena en el sitio los datos de quien envía y quien recibe, y lo lleva a la página de pago. Solo después de preparar_envio.',
+        {
+            'remitente': _persona(con_referencias=False),
+            'destinatario': _persona(con_referencias=True),
         }),
     _herramienta(
         'consultar_informacion',
@@ -252,6 +295,51 @@ def h_cotizar_envio(entrada, ctx):
     }
 
 
+def h_preparar_envio(entrada, ctx):
+    try:
+        km, fuente = geo.distancia_km(entrada['origen'], entrada['destino'],
+                                      current_app.config['GOOGLE_MAPS_API_KEY'])
+    except geo.SinProveedores:
+        return {'error': 'No se pudo ubicar el origen o el destino. Pide una dirección más completa o el código postal.'}
+    if entrada['empaque'] not in tarifas.CAJAS or entrada['entrega'] not in tarifas.TIPOS_ENTREGA:
+        return {'error': 'Empaque o forma de entrega no válidos.'}
+    try:
+        c = tarifas.cotizar(distancia_km=km, peso=entrada['peso_kg'], largo=entrada['largo_cm'],
+                            ancho=entrada['ancho_cm'], alto=entrada['alto_cm'], caja=entrada['empaque'],
+                            tipo_envio=entrada['tipo_envio'], compensar_co2=bool(entrada['compensar_co2']))
+    except tarifas.ErrorCotizacion as e:
+        return {'error': str(e)}
+    campos = {'origen': entrada['origen'][:200], 'destino': entrada['destino'][:200],
+              'peso': entrada['peso_kg'], 'largo': entrada['largo_cm'], 'ancho': entrada['ancho_cm'],
+              'alto': entrada['alto_cm'], 'caja': entrada['empaque'], 'tipo_envio': entrada['tipo_envio'],
+              'tipo_entrega': entrada['entrega'], 'compensar': 'si' if entrada['compensar_co2'] else '',
+              'distancia_ruta_km': round(km, 1)}
+    ctx['acciones'].append({'tipo': 'resultado', 'campos': campos})
+    return {
+        'precio_total_mxn': c.total,
+        'desglose': [{'concepto': x['concepto'], 'importe_mxn': x['importe']} for x in c.conceptos],
+        'entrega_estimada': f'entre el {_fecha_texto(c.fecha_min)} y el {_fecha_texto(c.fecha_max)}',
+        'siguiente_paso': 'El sitio mostrará la cotización final. Ahora pide los datos de quien envía y quien recibe.',
+    }
+
+
+def h_llenar_datos_de_envio(entrada, ctx):
+    formulario, errores = {}, {}
+    for rol in ('remitente', 'destinatario'):
+        for campo, valor in (entrada.get(rol) or {}).items():
+            formulario[f'{rol}_{campo}'] = str(valor or '')
+    remitente = formularios.leer_persona('remitente', formulario, errores)
+    destinatario = formularios.leer_persona('destinatario', formulario, errores, con_referencias=True)
+    if errores:
+        return {'listo': False, 'errores': {k.replace('_', ' de ', 1): v for k, v in errores.items()},
+                'nota': 'Pide al cliente solo los datos con error y vuelve a usar la herramienta.'}
+    campos = {f'remitente_{k}': v for k, v in remitente.items()}
+    campos.update({f'destinatario_{k}': v for k, v in destinatario.items()})
+    ctx['acciones'].append({'tipo': 'contactos', 'campos': campos})
+    return {'listo': True, 'siguiente_paso': 'El sitio llenó los datos y lo lleva a la página de pago. '
+                                              'El pago lo hace el cliente: tú no puedes pagar.'}
+
+
 def h_consultar_informacion(entrada, ctx):
     contacto = current_app.config['CONTACTO']
     tel, horario = _contacto_humano(ctx['cfg'])
@@ -333,6 +421,8 @@ def h_ejecutar_compensacion(entrada, ctx):
 EJECUTORES = {
     'rastrear_envio': h_rastrear_envio,
     'cotizar_envio': h_cotizar_envio,
+    'preparar_envio': h_preparar_envio,
+    'llenar_datos_de_envio': h_llenar_datos_de_envio,
     'consultar_informacion': h_consultar_informacion,
     'registrar_queja': h_registrar_queja,
     'evaluar_compensacion': h_evaluar_compensacion,
@@ -407,17 +497,22 @@ def nota_de_contexto(contexto):
         return ''
     if contexto.get('pagina') == 'rastreo' and contexto.get('guia'):
         return f"[Contexto del sitio: el cliente está viendo la página de rastreo de la guía {contexto['guia']}.]"
-    if contexto.get('pagina') == 'cotizador':
-        return '[Contexto del sitio: el cliente está en el cotizador; si cotizas, el formulario se llena solo.]'
-    return ''
+    paginas = {
+        'cotizador': 'está en el cotizador; si cotizas, el formulario se llena solo',
+        'resultado': 'está viendo su cotización final; el siguiente paso son los datos de quien envía y quien recibe',
+        'completar': 'está en el formulario de datos de quien envía y quien recibe',
+        'pago': 'está en la página de pago; el pago lo hace él, tú no puedes pagar',
+    }
+    notas = []
+    if contexto.get('pagina') in paginas:
+        notas.append(f"el cliente {paginas[contexto['pagina']]}")
+    if contexto.get('interrumpido'):
+        notas.append('el cliente te interrumpió mientras hablabas y quizá no escuchó el final de tu respuesta anterior')
+    return f"[Contexto del sitio: {'; '.join(notas)}.]" if notas else ''
 
 
-def responder(conversacion_id, texto_cliente, contexto=None):
-    """Procesa un mensaje del cliente y devuelve {'texto', 'escalado', 'acciones'}.
-
-    contexto: {'pagina': 'rastreo'|'cotizador', 'guia': ...} de la página que ve el cliente (opcional).
-    acciones: cosas que el sitio debe hacer, p. ej. llenar el cotizador con los datos de una cotización.
-    """
+def _preparar_turno(conversacion_id, texto_cliente, contexto):
+    """Historial, mensaje nuevo (con la nota de la página, que no se guarda) y estado del turno."""
     cfg = cargar_config()
     conv = db.obtener_conversacion(conversacion_id)
     if not conv:
@@ -435,35 +530,61 @@ def responder(conversacion_id, texto_cliente, contexto=None):
     db.agregar_chat_mensaje(conversacion_id, 'cliente', texto_cliente)
 
     ctx = {'conversacion_id': conversacion_id, 'cfg': cfg, 'escalado': False, 'acciones': []}
-    sistema = SISTEMA + CANAL_EXTRA[conv['canal']]
+    parametros = dict(model=cfg['ASISTENTE_MODELO'], max_tokens=cfg['ASISTENTE_MAX_TOKENS'],
+                      # Punto de caché fijo en las instrucciones: cada turno reutiliza herramientas + instrucciones
+                      # (el historial guarda solo texto, así que sin esto la caché no se reaprovechaba entre turnos).
+                      system=[{'type': 'text', 'text': SISTEMA + CANAL_EXTRA[conv['canal']],
+                               'cache_control': {'type': 'ephemeral'}}], tools=HERRAMIENTAS,
+                      output_config={'effort': cfg['ASISTENTE_ESFUERZO']}, cache_control={'type': 'ephemeral'})
+    return cfg, cliente, mensajes, ctx, parametros
+
+
+def _registrar_uso(conversacion_id, respuesta, cfg, iteracion):
+    uso = _uso(respuesta)
+    db.sumar_uso_conversacion(conversacion_id, costo=_costo(uso, cfg), turno=(iteracion == 0), **uso)
+
+
+def _ejecutar_bloques(conversacion_id, bloques, ctx):
+    resultados = []
+    for b in bloques:
+        resultado, es_error = ejecutar_herramienta(b.name, b.input, ctx)
+        contenido = json.dumps(resultado, ensure_ascii=False)
+        db.agregar_chat_mensaje(conversacion_id, 'herramienta',
+                                f'{b.name}({json.dumps(b.input, ensure_ascii=False)}) → {contenido}')
+        resultados.append({'type': 'tool_result', 'tool_use_id': b.id, 'content': contenido,
+                           **({'is_error': True} if es_error else {})})
+    return resultados
+
+
+ERRORES_API = (anthropic.APIConnectionError, anthropic.RateLimitError, anthropic.APIStatusError)
+
+
+def _anotar_error_api(e):
+    if isinstance(e, anthropic.APIConnectionError):
+        log.exception('Sin conexión con la API de Anthropic')
+    elif isinstance(e, anthropic.RateLimitError):
+        log.warning('Límite de peticiones de Anthropic alcanzado')
+    else:
+        log.error('Error de la API de Anthropic %s: %s', getattr(e, 'status_code', '?'), getattr(e, 'message', e))
+
+
+def responder(conversacion_id, texto_cliente, contexto=None):
+    """Procesa un mensaje del cliente y devuelve {'texto', 'escalado', 'acciones'}.
+
+    contexto: {'pagina': ..., 'guia': ...} de la página que ve el cliente (opcional).
+    acciones: cosas que el sitio debe hacer, p. ej. llenar el cotizador con los datos de una cotización.
+    """
+    cfg, cliente, mensajes, ctx, parametros = _preparar_turno(conversacion_id, texto_cliente, contexto)
     texto_final = None
 
     for iteracion in range(cfg['ASISTENTE_MAX_ITERACIONES']):
         try:
-            respuesta = cliente.messages.create(
-                model=cfg['ASISTENTE_MODELO'],
-                max_tokens=cfg['ASISTENTE_MAX_TOKENS'],
-                system=sistema,
-                tools=HERRAMIENTAS,
-                messages=mensajes,
-                output_config={'effort': cfg['ASISTENTE_ESFUERZO']},
-                cache_control={'type': 'ephemeral'},
-            )
-        except anthropic.APIConnectionError:
-            log.exception('Sin conexión con la API de Anthropic')
+            respuesta = cliente.messages.create(messages=mensajes, **parametros)
+        except ERRORES_API as e:
+            _anotar_error_api(e)
             texto_final = _mensaje_falla()
             break
-        except anthropic.RateLimitError:
-            log.warning('Límite de peticiones de Anthropic alcanzado')
-            texto_final = _mensaje_falla()
-            break
-        except anthropic.APIStatusError as e:
-            log.error('Error de la API de Anthropic %s: %s', e.status_code, e.message)
-            texto_final = _mensaje_falla()
-            break
-
-        uso = _uso(respuesta)
-        db.sumar_uso_conversacion(conversacion_id, costo=_costo(uso, cfg), turno=(iteracion == 0), **uso)
+        _registrar_uso(conversacion_id, respuesta, cfg, iteracion)
 
         if respuesta.stop_reason == 'refusal':
             texto_final = 'Perdón, con eso no te puedo ayudar. ¿Hay algo de tu envío en lo que te pueda apoyar?'
@@ -474,15 +595,7 @@ def responder(conversacion_id, texto_cliente, contexto=None):
             mensajes.append({'role': 'assistant', 'content': respuesta.content})
             if not bloques_herramienta:
                 continue  # pause_turn: reenviar para que continúe
-            resultados = []
-            for b in bloques_herramienta:
-                resultado, es_error = ejecutar_herramienta(b.name, b.input, ctx)
-                contenido = json.dumps(resultado, ensure_ascii=False)
-                db.agregar_chat_mensaje(conversacion_id, 'herramienta',
-                                        f'{b.name}({json.dumps(b.input, ensure_ascii=False)}) → {contenido}')
-                resultados.append({'type': 'tool_result', 'tool_use_id': b.id, 'content': contenido,
-                                   **({'is_error': True} if es_error else {})})
-            mensajes.append({'role': 'user', 'content': resultados})
+            mensajes.append({'role': 'user', 'content': _ejecutar_bloques(conversacion_id, bloques_herramienta, ctx)})
             continue
 
         texto_final = ''.join(b.text for b in respuesta.content if b.type == 'text').strip()
@@ -494,6 +607,64 @@ def responder(conversacion_id, texto_cliente, contexto=None):
         texto_final = _mensaje_falla()
     db.agregar_chat_mensaje(conversacion_id, 'asistente', texto_final)
     return {'texto': texto_final, 'escalado': ctx['escalado'], 'acciones': ctx['acciones']}
+
+
+def responder_en_vivo(conversacion_id, texto_cliente, contexto=None):
+    """Como responder(), pero entrega la respuesta mientras se genera (para la voz).
+
+    Genera eventos:
+      {'tipo': 'texto', 'texto': fragmento}   texto conforme lo escribe el modelo (incluye las frases
+                                              cortas que dice antes de usar una herramienta)
+      {'tipo': 'accion', ...}                 algo que el sitio debe hacer, en cuanto la herramienta termina
+      {'tipo': 'fin', 'texto': ..., 'escalado': bool}
+    """
+    cfg, cliente, mensajes, ctx, parametros = _preparar_turno(conversacion_id, texto_cliente, contexto)
+    partes, enviadas = [], 0
+
+    for iteracion in range(cfg['ASISTENTE_MAX_ITERACIONES']):
+        texto_iteracion = []
+        try:
+            with cliente.messages.stream(messages=mensajes, **parametros) as stream:
+                for evento in stream:
+                    if evento.type == 'text' and evento.text:
+                        texto_iteracion.append(evento.text)
+                        yield {'tipo': 'texto', 'texto': evento.text}
+                respuesta = stream.get_final_message()
+        except ERRORES_API as e:
+            _anotar_error_api(e)
+            falla = _mensaje_falla()
+            partes.append(falla)
+            yield {'tipo': 'texto', 'texto': ' ' + falla}
+            break
+        _registrar_uso(conversacion_id, respuesta, cfg, iteracion)
+        partes.append(''.join(texto_iteracion).strip())
+
+        if respuesta.stop_reason == 'refusal':
+            negativa = 'Perdón, con eso no te puedo ayudar. ¿Hay algo de tu envío en lo que te pueda apoyar?'
+            partes.append(negativa)
+            yield {'tipo': 'texto', 'texto': ' ' + negativa}
+            break
+
+        bloques_herramienta = [b for b in respuesta.content if b.type == 'tool_use']
+        if respuesta.stop_reason in ('tool_use', 'pause_turn') or bloques_herramienta:
+            mensajes.append({'role': 'assistant', 'content': respuesta.content})
+            if bloques_herramienta:
+                if respuesta.stop_reason == 'max_tokens':
+                    break  # entrada de herramienta truncada: no se ejecuta
+                yield {'tipo': 'pausa'}  # lo dicho antes de la herramienta se pronuncia ya
+                mensajes.append({'role': 'user', 'content': _ejecutar_bloques(conversacion_id, bloques_herramienta, ctx)})
+                for accion in ctx['acciones'][enviadas:]:
+                    yield {'tipo': 'accion', 'accion': accion}
+                enviadas = len(ctx['acciones'])
+            continue
+        break
+
+    texto_final = ' '.join(p for p in partes if p).strip()
+    if not texto_final:
+        texto_final = _mensaje_falla()
+        yield {'tipo': 'texto', 'texto': texto_final}
+    db.agregar_chat_mensaje(conversacion_id, 'asistente', texto_final)
+    yield {'tipo': 'fin', 'texto': texto_final, 'escalado': ctx['escalado']}
 
 
 def _mensaje_falla():

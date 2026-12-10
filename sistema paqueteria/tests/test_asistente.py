@@ -36,6 +36,26 @@ class ClaudeFalso:
         self.llamadas = []
         self.messages = self
 
+    def stream(self, **kwargs):
+        """Como messages.stream(): emite el texto en pedazos y luego entrega el mensaje completo."""
+        final = self.create(**kwargs)
+        eventos = [NS(type='text', text=b.text[i:i + 7]) for b in final.content if b.type == 'text'
+                   for i in range(0, len(b.text), 7)]
+
+        class Flujo:
+            def __enter__(self_):
+                return self_
+
+            def __exit__(self_, *a):
+                return False
+
+            def __iter__(self_):
+                return iter(eventos)
+
+            def get_final_message(self_):
+                return final
+        return Flujo()
+
     def create(self, **kwargs):
         self.llamadas.append(copy.deepcopy({k: v for k, v in kwargs.items() if k != 'tools'}) | {'tools': kwargs['tools']})
         siguiente = self.guion.pop(0)
@@ -87,7 +107,7 @@ def test_respuesta_simple_y_registro_de_costos(client, csrf, claude, app):
     assert llamada['cache_control'] == {'type': 'ephemeral'}
     assert 'temperature' not in llamada
     assert llamada['messages'] == [{'role': 'user', 'content': 'hola'}]
-    assert 'Canal: chat del sitio web' in llamada['system']
+    assert 'Canal: chat del sitio web' in llamada['system'][0]['text']
 
     with app.app_context():
         costos = db.resumen_costos_asistente()
@@ -208,9 +228,9 @@ def test_sin_api_key_responde_503(client, csrf, monkeypatch):
 def test_validaciones_y_limite_de_mensajes(client, csrf, claude):
     assert enviar(client, csrf, '   ').status_code == 400
     assert enviar(client, csrf, 'x' * 1001).status_code == 400
-    claude(*[respuesta(texto('ok')) for _ in range(25)])
-    codigos = [enviar(client, csrf, f'm{i}').status_code for i in range(21)]
-    assert codigos[:20] == [200] * 20 and codigos[20] == 429
+    claude(*[respuesta(texto('ok')) for _ in range(45)])
+    codigos = [enviar(client, csrf, f'm{i}').status_code for i in range(41)]
+    assert codigos[:40] == [200] * 40 and codigos[40] == 429
 
 
 def test_sin_csrf_rechazado(client, claude):

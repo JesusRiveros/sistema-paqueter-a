@@ -1,4 +1,5 @@
 """Balula Express: sitio web, cotizador y rastreo de envíos."""
+import json
 import os
 import re
 import secrets
@@ -9,7 +10,7 @@ from functools import wraps
 import click
 from dotenv import load_dotenv
 from flask import (Flask, abort, flash, jsonify, redirect, render_template, request,
-                   Response, session, url_for)
+                   Response, session, stream_with_context, url_for)
 
 import admin
 import asistente
@@ -24,6 +25,7 @@ import reembolsos
 import repartidor
 import tarifas
 import voz_neural
+from formularios import RE_CORREO, RE_CP, RE_TELEFONO, leer_persona as _leer_persona  # noqa: F401
 import voz_twilio
 from guia_pdf import generar_guia_pdf
 
@@ -76,9 +78,6 @@ app.register_blueprint(voz_twilio.bp_telnyx)
 app.register_blueprint(pagos.bp)
 demo.registrar_comando(app)
 
-RE_TELEFONO = re.compile(r'^\d{10}$')
-RE_CP = re.compile(r'^\d{5}$')
-RE_CORREO = re.compile(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
 RE_GUIA = re.compile(r'^[A-Za-z0-9-]{4,20}$')
 
 
@@ -394,28 +393,6 @@ def resultado():
     return render_template('cotizador/resultado.html', paso_actual=2, c=session['cotizacion'])
 
 
-def _leer_persona(prefijo, f, errores, con_referencias=False):
-    p = {k: f.get(f'{prefijo}_{k}', '').strip()[:200] for k in
-         ('nombre', 'telefono', 'calle', 'colonia', 'ciudad', 'estado', 'cp')}
-    p['telefono'] = re.sub(r'\D', '', p['telefono'])
-    for campo in ('nombre', 'calle', 'colonia', 'ciudad', 'estado'):
-        if len(p[campo]) < 2:
-            errores[f'{prefijo}_{campo}'] = 'Este campo es obligatorio.'
-    if not RE_TELEFONO.match(p['telefono']):
-        errores[f'{prefijo}_telefono'] = 'Escribe un teléfono de 10 dígitos.'
-    if not RE_CP.match(p['cp']):
-        errores[f'{prefijo}_cp'] = 'El código postal debe tener 5 dígitos.'
-    p['correo'] = f.get(f'{prefijo}_correo', '').strip()[:160]
-    if con_referencias:
-        p['referencias'] = f.get(f'{prefijo}_referencias', '').strip()[:300]
-        if p['correo'] and not RE_CORREO.match(p['correo']):
-            errores[f'{prefijo}_correo'] = 'Escribe un correo válido o déjalo vacío.'
-    elif not RE_CORREO.match(p['correo']):
-        # El correo de quien paga es obligatorio: ahí llegan el comprobante y los códigos de seguridad
-        errores[f'{prefijo}_correo'] = 'Escribe un correo válido.'
-    return p
-
-
 @app.route('/app/completar', methods=['GET', 'POST'])
 @requiere('cotizacion')
 def completar():
@@ -594,7 +571,7 @@ def nueva_cotizacion():
 # Asistente de atención al cliente (chat)
 # ---------------------------------------------------------------------------
 
-ASISTENTE_LIMITE_MENSAJES = 20      # por sesión...
+ASISTENTE_LIMITE_MENSAJES = 40      # por sesión (una conversación por voz de principio a fin usa ~20)...
 ASISTENTE_VENTANA_SEG = 5 * 60      # ...cada 5 minutos
 
 
@@ -627,37 +604,136 @@ def asistente_reiniciar():
     return jsonify(ok=True)
 
 
-@app.route('/api/asistente/mensaje', methods=['POST'])
-def asistente_mensaje():
+PAGINAS_LULA = ('cotizador', 'resultado', 'completar', 'pago')
+
+
+def _leer_mensaje_asistente():
+    """Valida el mensaje y el límite de la sesión. Devuelve (datos, texto, error_response)."""
     datos = request.get_json(silent=True) or {}
     texto = str(datos.get('texto', '')).strip()
     if not texto:
-        return jsonify(ok=False, error='Escribe un mensaje.'), 400
+        return datos, texto, (jsonify(ok=False, error='Escribe un mensaje.'), 400)
     if len(texto) > 1000:
-        return jsonify(ok=False, error='Tu mensaje es muy largo; resúmelo en menos de 1000 caracteres.'), 400
-
+        return datos, texto, (jsonify(ok=False, error='Tu mensaje es muy largo; resúmelo en menos de 1000 caracteres.'), 400)
     ahora = time.time()
     recientes = [t for t in session.get('asistente_ts', []) if ahora - t < ASISTENTE_VENTANA_SEG]
     if len(recientes) >= ASISTENTE_LIMITE_MENSAJES:
-        return jsonify(ok=False, error='Enviaste muchos mensajes seguidos. Espera un par de minutos.'), 429
+        return datos, texto, (jsonify(ok=False, error='Enviaste muchos mensajes seguidos. Espera un par de minutos.'), 429)
     session['asistente_ts'] = recientes + [ahora]
+    return datos, texto, None
 
+
+def _contexto_asistente(datos):
+    c = datos.get('contexto') if isinstance(datos.get('contexto'), dict) else {}
+    contexto = {}
+    if c.get('pagina') in PAGINAS_LULA:
+        contexto['pagina'] = c['pagina']
+    elif c.get('pagina') == 'rastreo' and RE_GUIA.match(str(c.get('guia') or '')):
+        contexto = {'pagina': 'rastreo', 'guia': str(c['guia']).upper()}
+    if c.get('interrumpido') is True:
+        contexto['interrumpido'] = True
+    return contexto or None
+
+
+def _sin_asistente():
+    return jsonify(ok=False, error='El asistente no está disponible en este momento. '
+                                   f"Llámanos al {CONTACTO['telefono']} o escríbenos a {CONTACTO['correo']}."), 503
+
+
+@app.route('/api/asistente/mensaje', methods=['POST'])
+def asistente_mensaje():
+    datos, texto, error = _leer_mensaje_asistente()
+    if error:
+        return error
     canal = datos.get('canal') if datos.get('canal') in ('web', 'voz') else 'web'
     cid = _conversacion_de_sesion(canal)
     db.cambiar_canal(cid, canal)  # el cliente puede alternar entre escribir y hablar
-    contexto = None
-    c = datos.get('contexto') if isinstance(datos.get('contexto'), dict) else {}
-    if c.get('pagina') == 'cotizador':
-        contexto = {'pagina': 'cotizador'}
-    elif c.get('pagina') == 'rastreo' and RE_GUIA.match(str(c.get('guia') or '')):
-        contexto = {'pagina': 'rastreo', 'guia': str(c['guia']).upper()}
+    contexto = _contexto_asistente(datos)
     try:
         r = asistente.responder(cid, texto, contexto)
     except asistente.AsistenteNoConfigurado:
-        return jsonify(ok=False, error='El asistente no está disponible en este momento. '
-                                       f"Llámanos al {CONTACTO['telefono']} o escríbenos a {CONTACTO['correo']}."), 503
+        return _sin_asistente()
     audio = voz_neural.sintetizar(r['texto']) if canal == 'voz' else None
     return jsonify(ok=True, texto=r['texto'], escalado=r['escalado'], audio=audio, acciones=r.get('acciones', []))
+
+
+# Lo que dice Lula si va directo a una herramienta sin hablar antes (audio en caché: suena al instante).
+FRASES_RELLENO = ('Va, dame un segundo.', 'Claro, déjame ver.', 'Ok, ya casi.')
+
+
+@app.route('/api/asistente/en-vivo', methods=['POST'])
+def asistente_en_vivo():
+    """Conversación por voz en tiempo real (Server-Sent Events).
+
+    Envía, conforme Lula responde: 'texto' (fragmentos para mostrar), 'frase' (cada frase completa con
+    el enlace a su audio, para empezar a hablar sin esperar el resto), 'accion' (pasos del cotizador que
+    el sitio debe dar) y 'fin'.
+    """
+    datos, texto, error = _leer_mensaje_asistente()
+    if error:
+        return error
+    if not asistente.esta_configurado():
+        return _sin_asistente()
+    cid = _conversacion_de_sesion('voz')
+    db.cambiar_canal(cid, 'voz')
+    contexto = _contexto_asistente(datos)
+
+    def evento(d):
+        return f'data: {json.dumps(d, ensure_ascii=False)}\n\n'
+
+    estado = {'hablo': False, 'relleno': 0}
+
+    def frases(lista, audio_b64=None):
+        for f in lista:
+            estado['hablo'] = True
+            token = voz_neural.registrar_frase(f, audio_b64)
+            yield evento({'tipo': 'frase', 'texto': f,
+                          'audio': url_for('asistente_frase', token=token) if token else None})
+
+    def generar():
+        pendiente = ''
+        try:
+            for e in asistente.responder_en_vivo(cid, texto, contexto):
+                if e['tipo'] == 'texto':
+                    yield evento(e)
+                    listas, pendiente = voz_neural.separar_frases(pendiente + e['texto'])
+                    yield from frases(listas)
+                    continue
+                listas, pendiente = voz_neural.separar_frases(pendiente, final=True)
+                yield from frases(listas)
+                if e['tipo'] == 'pausa':
+                    if not estado['hablo']:  # fue directo a la herramienta: que no haya silencio
+                        relleno = FRASES_RELLENO[estado['relleno'] % len(FRASES_RELLENO)]
+                        estado['relleno'] += 1
+                        yield from frases([relleno], voz_neural.frase_fija(relleno))
+                    estado['hablo'] = False
+                    continue
+                yield evento(e)
+        except Exception:  # noqa: BLE001 - el navegador debe recibir un cierre aunque algo falle
+            app.logger.exception('Falló la respuesta en vivo de Lula')
+            yield evento({'tipo': 'fin', 'texto': '', 'escalado': False, 'error': True})
+
+    return Response(stream_with_context(generar()), mimetype='text/event-stream',
+                    headers={'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no'})
+
+
+@app.route('/api/asistente/voz/saludo.mp3')
+def asistente_voz_saludo_mp3():
+    """El saludo como MP3 directo: el navegador lo reproduce en el mismo toque del micrófono
+    (los celulares solo dejan sonar audio que empieza con un toque del usuario)."""
+    audio = voz_neural.frase_fija(SALUDO_VOZ)
+    if not audio:
+        return '', 404
+    return Response(voz_neural.a_bytes(audio), mimetype='audio/mpeg', headers={'Cache-Control': 'public, max-age=3600'})
+
+
+@app.route('/api/asistente/voz/frase/<token>')
+def asistente_frase(token):
+    """Audio MP3 de una frase de la respuesta en vivo (enlace de un solo uso, caduca en 10 minutos)."""
+    audio = voz_neural.audio_de_frase(token)
+    if audio is None:
+        return '', 404
+    return Response(audio, mimetype='audio/mpeg', headers={'Cache-Control': 'private, max-age=600'})
 
 
 SALUDO_VOZ = 'Hola, soy Lula. Te escucho, ¿en qué te ayudo?'
