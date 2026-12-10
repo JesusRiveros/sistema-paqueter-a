@@ -175,6 +175,17 @@ def test_pedido_a_medias_se_olvida(client, csrf, monkeypatch):
     assert client.get('/app/cotizacion').status_code == 302
 
 
+def test_aviso_de_que_sigue_ahi_mantiene_el_pedido(client, csrf):
+    from test_flujo import FORM_PASO1
+    client.post('/app/calculate', data={'_csrf': csrf, **FORM_PASO1})
+    with client.session_transaction() as s:
+        s['pedido_ts'] -= app_mod.PEDIDO_VIGENCIA_SEG - 10  # casi vencido...
+    assert client.get('/app/sigo-aqui').status_code == 204  # ...pero sigue en la página
+    with client.session_transaction() as s:
+        s['pedido_ts'] -= 30
+    assert client.get('/app/cotizacion').status_code == 200
+
+
 def test_conversacion_nueva_empieza_pedido_nuevo(client, csrf):
     from test_flujo import FORM_PASO1
     client.post('/app/calculate', data={'_csrf': csrf, **FORM_PASO1})

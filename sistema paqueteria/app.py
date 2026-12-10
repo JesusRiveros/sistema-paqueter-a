@@ -305,7 +305,8 @@ def rastreo():
 # ---------------------------------------------------------------------------
 
 PEDIDO_CLAVES = ('cotizacion', 'contactos', 'formulario', 'cupon')
-PEDIDO_VIGENCIA_SEG = 15 * 60  # un pedido sin terminar se olvida tras 15 minutos sin moverse en el cotizador
+PEDIDO_VIGENCIA_SEG = 2 * 60  # pedido abandonado: se olvida 2 minutos después de salir del cotizador
+# Mientras el cliente tiene abierta una página del cotizador, el navegador avisa cada 45 s que sigue ahí.
 
 
 def olvidar_pedido():
@@ -322,6 +323,12 @@ def vigencia_del_pedido():
         olvidar_pedido()
     else:
         session['pedido_ts'] = time.time()
+
+
+@app.route('/app/sigo-aqui')
+def sigo_aqui():
+    """Aviso del navegador de que el cliente sigue en el cotizador (vigencia_del_pedido renueva el tiempo)."""
+    return '', 204
 
 
 @app.route('/app/')

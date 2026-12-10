@@ -215,6 +215,13 @@
     });
   }
 
+  // Mientras el cliente esté en el cotizador, avisar que sigue ahí: un pedido solo se borra si lo abandona.
+  setInterval(function () {
+    if (location.pathname.indexOf('/app/') === 0 && document.visibilityState === 'visible') {
+      fetch('/app/sigo-aqui', { credentials: 'same-origin' }).catch(function () { /* sin conexión */ });
+    }
+  }, 45000);
+
   window.addEventListener('popstate', function (e) { if (e.state && e.state.lula) location.reload(); });
 
   function ajustarAltura() {
