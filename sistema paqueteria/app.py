@@ -308,9 +308,13 @@ def rastreo():
 @app.route('/app/')
 def index():
     datos = dict(session.get('formulario', {}))
-    for campo in ('origen', 'destino', 'peso'):
+    # Prellenado por enlace (p. ej. el botón de Lula "Abrir el cotizador con estos datos")
+    for campo in ('origen', 'destino', 'peso', 'largo', 'ancho', 'alto', 'tipo_envio', 'tipo_entrega'):
         if request.args.get(campo):
             datos[campo] = request.args[campo][:200]
+    if request.args.get('origen') or request.args.get('destino'):
+        for campo in ('origen_lat', 'origen_lng', 'destino_lat', 'destino_lng', 'distancia_ruta_km'):
+            datos.pop(campo, None)  # la ruta guardada era de otras direcciones
     return render_template('cotizador/cotizar.html', paso_actual=1, datos=datos, errores={})
 
 
@@ -641,13 +645,19 @@ def asistente_mensaje():
     canal = datos.get('canal') if datos.get('canal') in ('web', 'voz') else 'web'
     cid = _conversacion_de_sesion(canal)
     db.cambiar_canal(cid, canal)  # el cliente puede alternar entre escribir y hablar
+    contexto = None
+    c = datos.get('contexto') if isinstance(datos.get('contexto'), dict) else {}
+    if c.get('pagina') == 'cotizador':
+        contexto = {'pagina': 'cotizador'}
+    elif c.get('pagina') == 'rastreo' and RE_GUIA.match(str(c.get('guia') or '')):
+        contexto = {'pagina': 'rastreo', 'guia': str(c['guia']).upper()}
     try:
-        r = asistente.responder(cid, texto)
+        r = asistente.responder(cid, texto, contexto)
     except asistente.AsistenteNoConfigurado:
         return jsonify(ok=False, error='El asistente no está disponible en este momento. '
                                        f"Llámanos al {CONTACTO['telefono']} o escríbenos a {CONTACTO['correo']}."), 503
     audio = voz_neural.sintetizar(r['texto']) if canal == 'voz' else None
-    return jsonify(ok=True, texto=r['texto'], escalado=r['escalado'], audio=audio)
+    return jsonify(ok=True, texto=r['texto'], escalado=r['escalado'], audio=audio, acciones=r.get('acciones', []))
 
 
 SALUDO_VOZ = 'Hola, soy Lula. Te escucho, ¿en qué te ayudo?'

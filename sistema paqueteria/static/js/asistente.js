@@ -9,7 +9,13 @@
   var abrirBtn = $('lula-abrir');
   var cargado = false, ocupado = false;
   var hablarRespuesta = function () {};  // se reemplaza en la sección de voz
-  var SALUDO = '¡Hola! Soy Lula, de Balula Express 👋 ¿En qué te puedo ayudar hoy? Puedo rastrear tu paquete, cotizar un envío o ayudarte con cualquier problema.';
+  var pagina = raiz.dataset.pagina || '', guiaPagina = raiz.dataset.guia || '';
+  var SALUDO = pagina === 'rastreo' && guiaPagina
+    ? '¡Hola! Soy Lula 👋 Veo que estás revisando la guía ' + guiaPagina + '. ¿Te ayudo con algo de este envío?'
+    : pagina === 'cotizador'
+      ? '¡Hola! Soy Lula 👋 Dime qué quieres enviar, de dónde a dónde, y yo lleno el cotizador por ti.'
+      : '¡Hola! Soy Lula, de Balula Express 👋 ¿En qué te puedo ayudar hoy? Puedo rastrear tu paquete, cotizar un envío o ayudarte con cualquier problema.';
+  var CLAVE_REABRIR = 'lula-reabrir';
 
   function escapar(t) {
     var d = document.createElement('div');
@@ -92,7 +98,7 @@
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': raiz.dataset.csrf },
-      body: JSON.stringify({ texto: texto, canal: canal })
+      body: JSON.stringify({ texto: texto, canal: canal, contexto: { pagina: pagina, guia: guiaPagina } })
     })
       .then(function (r) { return r.json(); })
       .then(function (d) {
@@ -105,6 +111,7 @@
         }
         burbuja('asistente', d.texto);
         if (d.escalado) burbuja('asistente', 'Tu caso ya está con una persona del equipo.', 'nota');
+        (d.acciones || []).forEach(aplicarAccion);
         if (canal === 'voz') hablarRespuesta(d.texto, d.audio);
       })
       .catch(function () {
@@ -113,6 +120,27 @@
         if (canal === 'voz') hablarRespuesta('Se perdió la conexión, ¿me lo repites?', null);
       })
       .finally(function () { ocupado = false; if (canal !== 'voz') entrada.focus(); });
+  }
+
+  // Acciones que pide Lula al sitio (p. ej. llenar el cotizador con lo que se cotizó en el chat).
+  function aplicarAccion(a) {
+    if (!a || a.tipo !== 'cotizador') return;
+    if (window.balulaCotizador) {           // ya está en el cotizador: se llena en vivo
+      window.balulaCotizador.llenar(a.datos || {});
+      burbuja('asistente', 'Listo, llené el cotizador con estos datos. Elige el empaque y cómo nos entregas el paquete.', 'nota');
+      return;
+    }
+    if (!/^\/app\/\?/.test(a.url || '')) return;  // solo enlaces internos al cotizador
+    var div = document.createElement('div');
+    div.className = 'lula-msg ella lula-accion';
+    var enlace = document.createElement('a');
+    enlace.href = a.url;
+    enlace.className = 'btn btn-primary btn-sm';
+    enlace.innerHTML = '<i class="fa-solid fa-calculator me-1"></i> Abrir el cotizador con estos datos';
+    enlace.addEventListener('click', function () { try { sessionStorage.setItem(CLAVE_REABRIR, '1'); } catch (e) { /* privado */ } });
+    div.appendChild(enlace);
+    lista.appendChild(div);
+    lista.scrollTop = lista.scrollHeight;
   }
 
   function ajustarAltura() {
@@ -311,6 +339,10 @@
     vozBtn.addEventListener('click', function () { conversacion ? terminarConversacion() : iniciarConversacion(); });
   }
   $('lula-cerrar').addEventListener('click', detenerTodo);
+  // Al llegar al cotizador desde el botón de Lula, el chat sigue abierto donde se quedó.
+  try {
+    if (sessionStorage.getItem(CLAVE_REABRIR)) { sessionStorage.removeItem(CLAVE_REABRIR); abrir(); }
+  } catch (e) { /* almacenamiento no disponible */ }
   document.querySelectorAll('[data-abrir-lula]').forEach(function (el) {
     el.addEventListener('click', function (e) { e.preventDefault(); abrir(); });
   });

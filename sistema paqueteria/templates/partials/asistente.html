@@ -1,5 +1,7 @@
-{# Widget del asistente Lula (texto y voz). Se carga en todas las páginas públicas. #}
-<div class="lula" id="lula" data-api="{{ url_for('asistente_mensaje') }}" data-historial="{{ url_for('asistente_historial') }}"
+{# Widget del asistente Lula (texto y voz). Se carga en todas las páginas públicas.
+   data-pagina / data-guia: la página que ve el cliente, para que Lula llene el cotizador o sepa qué guía está viendo. #}
+{% set lula_pagina = 'cotizador' if request.endpoint == 'index' else ('rastreo' if request.endpoint == 'rastreo' and envio else '') %}
+<div class="lula" id="lula" data-pagina="{{ lula_pagina }}" data-guia="{{ guia if lula_pagina == 'rastreo' else '' }}" data-api="{{ url_for('asistente_mensaje') }}" data-historial="{{ url_for('asistente_historial') }}"
      data-reiniciar="{{ url_for('asistente_reiniciar') }}" data-saludo-voz="{{ url_for('asistente_voz_saludo') }}" data-csrf="{{ csrf_token() }}">
   <button type="button" class="lula-fab" id="lula-abrir" aria-controls="lula-panel" aria-expanded="false">
     <i class="fa-solid fa-comment-dots" aria-hidden="true"></i>
@@ -26,9 +28,19 @@
     </div>
 
     <div class="lula-sugerencias" id="lula-sugerencias">
+      {% if lula_pagina == 'rastreo' %}
+      <button type="button" data-texto="¿Cuándo llega este paquete?">¿Cuándo llega?</button>
+      <button type="button" data-texto="Tengo un problema con este envío">Tengo un problema</button>
+      <button type="button" data-texto="Quiero cambiar el día de entrega">Cambiar la entrega</button>
+      {% elif lula_pagina == 'cotizador' %}
+      <button type="button" data-texto="Ayúdame a cotizar un envío">Ayúdame a cotizar</button>
+      <button type="button" data-texto="¿Qué empaque me conviene?">¿Qué empaque elijo?</button>
+      <button type="button" data-texto="¿Cuál es la diferencia entre ecológico y rápido?">¿Ecológico o rápido?</button>
+      {% else %}
       <button type="button" data-texto="Quiero rastrear mi paquete">Rastrear mi paquete</button>
       <button type="button" data-texto="Quiero cotizar un envío">Cotizar un envío</button>
       <button type="button" data-texto="Tengo un problema con mi envío">Tengo un problema</button>
+      {% endif %}
     </div>
 
     <form class="lula-form" id="lula-form" autocomplete="off">

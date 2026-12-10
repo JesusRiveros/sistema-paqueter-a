@@ -13,6 +13,7 @@ import logging
 import os
 import uuid
 from datetime import date
+from urllib.parse import urlencode
 
 import anthropic
 from flask import current_app
@@ -72,6 +73,11 @@ Datos y herramientas:
 - No compartas direcciones completas ni teléfonos de remitentes o destinatarios; con decir ciudad y estado basta.
 - Nunca pidas datos de tarjetas ni contraseñas.
 
+Cotizar y la página donde está el cliente:
+- Para cotizar pide, una cosa a la vez: origen, destino, peso y medidas (largo, ancho y alto) y si lo quiere ecológico o rápido. Si no sabe las medidas exactas, acepta una estimación.
+- Cuando cotices con cotizar_envio, el sitio llena el cotizador con esos datos (o le muestra al cliente un botón para abrirlo ya lleno). Díselo en una frase y explícale que ahí elige el empaque y si nos entrega el paquete o lo recolectamos, y luego paga.
+- A veces el mensaje del cliente trae una nota "[Contexto del sitio]" con la página que está viendo. No la escribió el cliente: úsala solo para entender la situación. Si está viendo una guía y pregunta por "mi paquete" o "este envío", consulta esa guía sin pedírsela.
+
 Problemas, reembolsos y clientes molestos:
 - Tu trabajo es resolver, no transferir. Si el cliente está molesto, primero reconoce lo que siente y discúlpate en una frase, sin excusas; luego resuelve.
 - Para retrasos, paquetes dañados, entregas que no llegaron, paquetes perdidos, cobros duplicados o incorrectos y quejas del trato del repartidor, usa evaluar_compensacion. Necesitas el número de guía y los últimos 4 dígitos del teléfono del remitente o del destinatario; pídelos con naturalidad. Si el cliente quiere aviso por correo, pídele su correo.
@@ -130,7 +136,7 @@ HERRAMIENTAS = [
         {'guia': {'type': 'string', 'description': 'Número de guía, por ejemplo BLL-1A2B3C4D.'}}),
     _herramienta(
         'cotizar_envio',
-        'Calcula el precio y la fecha estimada de un envío nuevo. Pide al cliente origen, destino, peso y medidas antes de usarla.',
+        'Calcula el precio y la fecha estimada de un envío nuevo y llena el cotizador del sitio con esos datos. Pide al cliente origen, destino, peso y medidas antes de usarla.',
         {
             'origen': {'type': 'string', 'description': 'Dirección, colonia, ciudad o código postal de origen.'},
             'destino': {'type': 'string', 'description': 'Dirección, colonia, ciudad o código postal de destino.'},
@@ -232,13 +238,17 @@ def h_cotizar_envio(entrada, ctx):
                             ancho=entrada['ancho_cm'], alto=entrada['alto_cm'], tipo_envio=entrada['tipo_envio'])
     except tarifas.ErrorCotizacion as e:
         return {'error': str(e)}
+    datos = {'origen': entrada['origen'][:200], 'destino': entrada['destino'][:200], 'peso': entrada['peso_kg'],
+             'largo': entrada['largo_cm'], 'ancho': entrada['ancho_cm'], 'alto': entrada['alto_cm'],
+             'tipo_envio': entrada['tipo_envio']}
+    ctx.setdefault('acciones', []).append({'tipo': 'cotizador', 'datos': datos, 'url': '/app/?' + urlencode(datos)})
     return {
         'distancia_km': km,
         'precio_total_mxn': c.total,
         'desglose': [{'concepto': x['concepto'], 'importe_mxn': x['importe']} for x in c.conceptos],
         'peso_facturable_kg': c.peso_facturable,
         'entrega_estimada': f'entre el {_fecha_texto(c.fecha_min)} y el {_fecha_texto(c.fecha_max)}',
-        'nota': 'Precio con empaque propio. Se puede contratar y pagar en línea en la sección Cotizar del sitio.',
+        'nota': 'Precio con empaque propio. El cotizador del sitio ya quedó con estos datos para que elija empaque y entrega, y pague.',
     }
 
 
@@ -391,8 +401,23 @@ def nueva_conversacion(canal='web'):
     return cid
 
 
-def responder(conversacion_id, texto_cliente):
-    """Procesa un mensaje del cliente y devuelve {'texto', 'escalado'}."""
+def nota_de_contexto(contexto):
+    """Texto para el modelo con la página que ve el cliente (no se guarda en el historial)."""
+    if not contexto:
+        return ''
+    if contexto.get('pagina') == 'rastreo' and contexto.get('guia'):
+        return f"[Contexto del sitio: el cliente está viendo la página de rastreo de la guía {contexto['guia']}.]"
+    if contexto.get('pagina') == 'cotizador':
+        return '[Contexto del sitio: el cliente está en el cotizador; si cotizas, el formulario se llena solo.]'
+    return ''
+
+
+def responder(conversacion_id, texto_cliente, contexto=None):
+    """Procesa un mensaje del cliente y devuelve {'texto', 'escalado', 'acciones'}.
+
+    contexto: {'pagina': 'rastreo'|'cotizador', 'guia': ...} de la página que ve el cliente (opcional).
+    acciones: cosas que el sitio debe hacer, p. ej. llenar el cotizador con los datos de una cotización.
+    """
     cfg = cargar_config()
     conv = db.obtener_conversacion(conversacion_id)
     if not conv:
@@ -404,10 +429,12 @@ def responder(conversacion_id, texto_cliente):
     while previos and previos[0]['rol'] != 'cliente':
         previos.pop(0)  # la conversación enviada debe empezar con el cliente
     mensajes = [{'role': 'user' if m['rol'] == 'cliente' else 'assistant', 'content': m['texto']} for m in previos]
-    mensajes.append({'role': 'user', 'content': texto_cliente})
+    nota = nota_de_contexto(contexto)
+    mensajes.append({'role': 'user', 'content': texto_cliente if not nota else
+                     [{'type': 'text', 'text': texto_cliente}, {'type': 'text', 'text': nota}]})
     db.agregar_chat_mensaje(conversacion_id, 'cliente', texto_cliente)
 
-    ctx = {'conversacion_id': conversacion_id, 'cfg': cfg, 'escalado': False}
+    ctx = {'conversacion_id': conversacion_id, 'cfg': cfg, 'escalado': False, 'acciones': []}
     sistema = SISTEMA + CANAL_EXTRA[conv['canal']]
     texto_final = None
 
@@ -466,7 +493,7 @@ def responder(conversacion_id, texto_cliente):
     if not texto_final:
         texto_final = _mensaje_falla()
     db.agregar_chat_mensaje(conversacion_id, 'asistente', texto_final)
-    return {'texto': texto_final, 'escalado': ctx['escalado']}
+    return {'texto': texto_final, 'escalado': ctx['escalado'], 'acciones': ctx['acciones']}
 
 
 def _mensaje_falla():

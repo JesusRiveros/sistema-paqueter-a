@@ -388,6 +388,9 @@ img { max-width: 100%; height: auto; }
 .lula-msg.error { border-color: #F6C9C3; background: var(--err-bg); }
 .lula-msg.nota { background: var(--ok-bg); border-color: #C7EBD5; font-size: .85rem; }
 .lula-msg a { color: var(--b-700); font-weight: 600; text-decoration: underline; }
+.lula-msg.lula-accion { background: transparent; border: 0; padding: 0; }
+.lula-msg.lula-accion a.btn { color: #fff; text-decoration: none; }
+#form-cotizar.llenado-por-lula .panel { box-shadow: 0 0 0 3px var(--b-200, #FFD3C2); transition: box-shadow .3s ease; }
 .lula-typing { display: flex; gap: 4px; padding: .8rem .9rem; }
 .lula-typing span { width: 7px; height: 7px; border-radius: 50%; background: var(--b-300); animation: lula-bote 1.2s infinite ease-in-out; }
 .lula-typing span:nth-child(2) { animation-delay: .15s; }

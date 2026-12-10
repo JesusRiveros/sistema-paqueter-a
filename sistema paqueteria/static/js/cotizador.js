@@ -305,5 +305,31 @@
     $('mapa').innerHTML = '<div class="text-center px-3">Mapa no disponible. El precio por distancia se calculará al continuar.</div>';
   }
 
+  // Lula (el asistente) llena el formulario con los datos de una cotización hecha en el chat.
+  window.balulaCotizador = {
+    llenar: function (d) {
+      ['origen', 'destino'].forEach(function (campo) {
+        if (!d[campo]) return;
+        $(campo).value = d[campo];
+        lugares[campo] = null;
+        $(campo + '_lat').value = '';
+        $(campo + '_lng').value = '';
+      });
+      $('distancia_ruta_km').value = '';
+      ['peso', 'largo', 'ancho', 'alto'].forEach(function (campo) {
+        if (d[campo] !== undefined && d[campo] !== null && d[campo] !== '') $(campo).value = d[campo];
+      });
+      if (d.tipo_envio) {
+        var r = form.querySelector('input[name="tipo_envio"][value="' + d.tipo_envio + '"]');
+        if (r) r.checked = true;
+      }
+      if (window.google && google.maps && google.maps.DirectionsService) trazarRuta(true);
+      programarCotizacion();
+      form.classList.add('llenado-por-lula');
+      setTimeout(function () { form.classList.remove('llenado-por-lula'); }, 2500);
+      $('t-paquete').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
   programarCotizacion();
 })();

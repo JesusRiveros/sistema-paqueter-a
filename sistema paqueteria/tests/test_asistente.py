@@ -79,7 +79,7 @@ def test_esquemas_estrictos_validos():
 def test_respuesta_simple_y_registro_de_costos(client, csrf, claude, app):
     falso = claude(respuesta(texto('¡Hola! ¿En qué te ayudo?')))
     r = enviar(client, csrf, 'hola')
-    assert r.get_json() == {'ok': True, 'texto': '¡Hola! ¿En qué te ayudo?', 'escalado': False, 'audio': None}
+    assert r.get_json() == {'ok': True, 'texto': '¡Hola! ¿En qué te ayudo?', 'escalado': False, 'audio': None, 'acciones': []}
 
     llamada = falso.llamadas[0]
     assert llamada['model'] == 'claude-haiku-5-5'
