@@ -223,14 +223,17 @@
     if (b) enviar(b.dataset.texto);
   });
 
-  // ------------------------------------------------------------------ Voz: conversación tipo llamada
-  // Un toque al micrófono inicia la llamada. El micrófono queda abierto todo el tiempo:
-  //  - Lula responde en tiempo real: empieza a hablar con la primera frase mientras escribe el resto, y
-  //    dice algo corto ("dame un segundo") mientras hace tareas (cotizar, llenar datos, pasar de paso).
-  //  - Si el cliente habla mientras ella habla, se calla y lo escucha. Lo que estaba haciendo termina en
-  //    segundo plano (los pasos del cotizador se completan igual) y luego atiende lo nuevo.
-  // Voz a texto: Web Speech API del navegador. Texto a voz: audio natural del servidor (Google), frase por
-  // frase; si no está configurado, la mejor voz en español del navegador.
+  // ------------------------------------------------------------------ Voz
+  // Dos formas de hablar con Lula (se cambia con el botón de audífonos):
+  //  'nota'    (predeterminada): como nota de voz. Se mantiene presionado el micrófono mientras se habla
+  //            (o se toca, se habla y se vuelve a tocar). Solo cuenta lo dicho con el botón presionado, así
+  //            que no le afecta el ruido de la sala ni su propia voz saliendo por una bocina. Presionarlo
+  //            mientras Lula habla la interrumpe.
+  //  'llamada' (manos libres): el micrófono se abre solo cuando Lula termina de hablar. Para lugares sin
+  //            ruido y con audífonos.
+  // En las dos, Lula responde en tiempo real: habla con la primera frase mientras escribe el resto y dice
+  // algo corto mientras hace tareas. Voz a texto: Web Speech API del navegador. Texto a voz: audio natural
+  // del servidor (Google), frase por frase; si no está configurado, la mejor voz en español del navegador.
   var Reconocimiento = window.SpeechRecognition || window.webkitSpeechRecognition;
   var sintesis = window.speechSynthesis;
   var micBtn = $('lula-mic'), vozBtn = $('lula-voz');
@@ -244,6 +247,9 @@
   var reproductor = new Audio();       // un solo reproductor: los celulares lo "desbloquean" con el primer toque
   var cola = [], sonando = false, vigilante = null, recienDicho = '', finDeHabla = 0;
   var turnoActual = null, cadenaTurnos = Promise.resolve(), fueInterrumpida = false;
+  var modo = 'nota', grabando = false, presionado = false, presionInicio = 0, porToque = false;
+  var enviada = true, finGrabacion = null, sinVozTimer = null, desbloqueado = false;
+  try { if (localStorage.getItem('lula-modo') === 'llamada') modo = 'llamada'; } catch (e) { /* privado */ }
   var voces = [];
 
   function cargarVoces() { if (sintesis) voces = sintesis.getVoices(); }
@@ -270,15 +276,22 @@
       .replace(/[•·#>_`*]/g, ' ');
   }
 
+  function enReposo() { return modo === 'llamada' ? 'escuchando' : 'listo'; }
+
   function ponerEstado(nuevo) {
     estado = nuevo;
-    var textos = { escuchando: 'Te escucho…', pensando: 'Trabajando en ello…', hablando: 'Hablando… (puedes interrumpirla)' };
-    $('lula-estado').textContent = conversacion ? (textos[nuevo] || 'Llamada activa') : 'Atención a clientes · en línea';
+    var textos = modo === 'llamada'
+      ? { escuchando: 'Te escucho…', pensando: 'Trabajando en ello…', hablando: 'Hablando… (toca el micrófono para interrumpir)' }
+      : { escuchando: 'Te escucho… suelta para enviar', pensando: 'Trabajando en ello…',
+          hablando: 'Hablando… (presiona el micrófono para interrumpir)', listo: 'Mantén presionado el micrófono para hablar' };
+    $('lula-estado').textContent = conversacion ? (textos[nuevo] || 'Voz activa') : 'Atención a clientes · en línea';
     raiz.classList.toggle('en-llamada', conversacion);
-    micBtn.classList.toggle('activo', conversacion);
-    micBtn.setAttribute('aria-pressed', conversacion ? 'true' : 'false');
-    micBtn.title = conversacion ? 'Terminar la llamada con Lula' : 'Hablar con Lula';
-    vozBtn.classList.toggle('activo', conversacion);
+    var activo = modo === 'llamada' ? conversacion : grabando;
+    micBtn.classList.toggle('activo', activo);
+    micBtn.setAttribute('aria-pressed', activo ? 'true' : 'false');
+    micBtn.title = modo === 'llamada'
+      ? (conversacion ? 'Terminar la llamada con Lula' : 'Llamar a Lula (manos libres)')
+      : 'Mantén presionado para hablar con Lula';
     $('lula-escuchando').hidden = !(conversacion && nuevo === 'escuchando');
   }
 
@@ -299,7 +312,7 @@
     if (sonando || !conversacion) return;
     var item = cola.shift();
     if (!item) {
-      if (!turnoActual || turnoActual.terminado) ponerEstado('escuchando');
+      if (!turnoActual || turnoActual.terminado) ponerEstado(grabando ? 'escuchando' : enReposo());
       else ponerEstado('pensando');
       return;
     }
@@ -341,54 +354,137 @@
     if (sintesis) sintesis.cancel();
   }
 
-  // ----- Escucha continua (también mientras Lula habla, para poder interrumpirla)
-  function normalizar(t) {
-    return (t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9ñ ]/g, ' ');
-  }
-
-  // En bocina, el micrófono puede oír a la propia Lula: si lo "escuchado" son sus mismas palabras, se ignora.
-  function esEco(t) {
-    var palabras = normalizar(t).split(/\s+/).filter(function (w) { return w.length > 2; });
-    if (palabras.length < 2) return true;
-    var dicho = ' ' + normalizar(recienDicho) + ' ';
-    var iguales = palabras.filter(function (w) { return dicho.indexOf(' ' + w + ' ') >= 0; }).length;
-    return iguales / palabras.length >= 0.6;
-  }
-
-  function abrirMicrofono() {
-    if (!Reconocimiento || !conversacion || escuchandoMic) return;
-    reconocedor = new Reconocimiento();
-    reconocedor.lang = 'es-MX';
-    reconocedor.interimResults = true;
-    reconocedor.continuous = true;
-    reconocedor.onresult = function (e) {
-      var finales = '', parcial = '';
-      for (var i = e.resultIndex; i < e.results.length; i++) {
-        if (e.results[i].isFinal) finales += e.results[i][0].transcript + ' ';
-        else parcial += e.results[i][0].transcript;
-      }
-      reinicios = 0;
-      var hablaLula = estado === 'hablando';
-      if ((hablaLula || Date.now() - finDeHabla < 1500) && esEco(finales + parcial)) return;  // Lula oyéndose a sí misma
-      if (hablaLula) interrumpir();             // el cliente habla encima: Lula se calla y escucha
-      dichoFinal += finales;
-      dichoParcial = parcial;
-      var todo = (dichoFinal + dichoParcial).trim();
-      if (!todo) return;
-      $('lula-parcial').textContent = todo;
-      if (estado !== 'pensando') ponerEstado('escuchando');
-      clearTimeout(temporizadorSilencio);
-      temporizadorSilencio = setTimeout(terminoDeHablar, SILENCIO_MS);
-    };
-    reconocedor.onerror = function (e) {
+  function nuevoReconocedor() {
+    var r = new Reconocimiento();
+    r.lang = 'es-MX';
+    r.interimResults = true;
+    r.continuous = true;
+    r.onerror = function (e) {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         terminarConversacion();
         burbuja('asistente', 'No tengo permiso para usar el micrófono. Actívalo en el candado de la barra de direcciones o escríbeme.', 'error');
       }
     };
+    return r;
+  }
+
+  function leerResultados(e) {
+    var finales = '', parcial = '';
+    for (var i = e.resultIndex; i < e.results.length; i++) {
+      if (e.results[i].isFinal) finales += e.results[i][0].transcript + ' ';
+      else parcial += e.results[i][0].transcript;
+    }
+    return [finales, parcial];
+  }
+
+  // Primer toque: deja listo el sonido en el celular (solo suena lo que empieza con un toque del usuario).
+  function activarVoz() {
+    if (!conversacion) { conversacion = true; precargarEsperas(); }
+    if (desbloqueado) return;
+    desbloqueado = true;
+    reproductor.onended = reproductor.onerror = null;
+    reproductor.src = silencio();
+    var q = reproductor.play();
+    if (q && q.catch) q.catch(function () { /* nada */ });
+  }
+
+  // ----- Modo nota de voz
+  function empezarAGrabar() {
+    if (grabando) return;
+    if (sonando || (turnoActual && !turnoActual.terminado)) interrumpir();
+    grabando = true;
+    enviada = false;
+    porToque = false;
+    dichoFinal = dichoParcial = '';
+    $('lula-parcial').textContent = 'Te escucho…';
+    ponerEstado('escuchando');
+    reconocedor = nuevoReconocedor();
+    reconocedor.onresult = function (e) {
+      var r = leerResultados(e);
+      dichoFinal += r[0];
+      dichoParcial = r[1];
+      var todo = (dichoFinal + dichoParcial).trim();
+      $('lula-parcial').textContent = todo || 'Te escucho…';
+      if (porToque && todo) {  // modo toque: termina solo cuando deja de hablar
+        clearTimeout(temporizadorSilencio);
+        temporizadorSilencio = setTimeout(dejarDeGrabar, 1200);
+      }
+    };
+    reconocedor.onend = function () {
+      if (grabando) {  // el navegador cortó mientras sigue presionado: seguir escuchando
+        try { reconocedor.start(); return; } catch (err) { grabando = false; }
+      }
+      enviarGrabacion();
+    };
+    try { reconocedor.start(); } catch (err) { grabando = false; ponerEstado(enReposo()); }
+  }
+
+  function dejarDeGrabar() {
+    if (!grabando) return;
+    grabando = false;
+    clearTimeout(temporizadorSilencio);
+    clearTimeout(sinVozTimer);
+    ponerEstado('pensando');
+    try { reconocedor.stop(); } catch (e) { /* ya detenido */ }
+    clearTimeout(finGrabacion);
+    finGrabacion = setTimeout(enviarGrabacion, 1500);  // por si el navegador no avisa que terminó
+  }
+
+  function enviarGrabacion() {
+    clearTimeout(finGrabacion);
+    if (enviada) return;
+    enviada = true;
+    grabando = false;
+    var dicho = (dichoFinal + ' ' + dichoParcial).trim();
+    dichoFinal = dichoParcial = '';
+    $('lula-parcial').textContent = 'Te escucho…';
+    if (dicho.length < 2) { ponerEstado(enReposo()); return; }
+    enviarEnVivo(dicho);
+  }
+
+  function presionar(e) {
+    if (modo !== 'nota') return;
+    e.preventDefault();
+    activarVoz();
+    if (grabando && porToque) { dejarDeGrabar(); return; }  // segundo toque: enviar
+    try { micBtn.setPointerCapture(e.pointerId); } catch (err) { /* nada */ }  // que no se suelte si el dedo se mueve un poco
+    presionado = true;
+    presionInicio = Date.now();
+    empezarAGrabar();
+  }
+
+  function soltar() {
+    if (modo !== 'nota' || !presionado) return;
+    presionado = false;
+    if (Date.now() - presionInicio < 400) {  // fue un toque: escucha hasta otro toque o hasta que se calle
+      porToque = true;
+      clearTimeout(sinVozTimer);
+      sinVozTimer = setTimeout(function () { if (grabando && !(dichoFinal + dichoParcial).trim()) dejarDeGrabar(); }, 8000);
+      return;
+    }
+    dejarDeGrabar();
+  }
+
+  // ----- Modo llamada (manos libres): escucha solo cuando Lula no está hablando ni trabajando
+  function abrirMicrofono() {
+    if (!Reconocimiento || !conversacion || modo !== 'llamada' || escuchandoMic) return;
+    reconocedor = nuevoReconocedor();
+    reconocedor.onresult = function (e) {
+      var r = leerResultados(e);
+      reinicios = 0;
+      // Mientras Lula habla o trabaja no se escucha: así no se responde a sí misma ni al ruido de la sala.
+      if (estado === 'hablando' || estado === 'pensando' || Date.now() - finDeHabla < 700) { dichoFinal = dichoParcial = ''; return; }
+      dichoFinal += r[0];
+      dichoParcial = r[1];
+      var todo = (dichoFinal + dichoParcial).trim();
+      if (!todo) return;
+      $('lula-parcial').textContent = todo;
+      clearTimeout(temporizadorSilencio);
+      temporizadorSilencio = setTimeout(terminoDeHablar, SILENCIO_MS);
+    };
     reconocedor.onend = function () {
       escuchandoMic = false;
-      if (!conversacion) return;
+      if (!conversacion || modo !== 'llamada') return;
       // El navegador corta la escucha cada tanto (sobre todo en Android): se vuelve a abrir sola.
       if (++reinicios <= 60) setTimeout(abrirMicrofono, 150);
       else { terminarConversacion(); burbuja('asistente', 'Pausé la llamada por falta de actividad. Toca el micrófono cuando quieras seguir.', 'nota'); }
@@ -401,14 +497,16 @@
     dichoFinal = dichoParcial = '';
     $('lula-parcial').textContent = 'Te escucho…';
     if (dicho.length < 2) return;
+    ponerEstado('pensando');
     enviarEnVivo(dicho);
   }
 
   function interrumpir() {
+    if (turnoActual && !turnoActual.terminado) fueInterrumpida = true;
+    if (sonando) fueInterrumpida = true;
     if (turnoActual) turnoActual.silenciado = true;
-    fueInterrumpida = true;
     callar();
-    ponerEstado('escuchando');
+    ponerEstado(grabando ? 'escuchando' : enReposo());
   }
 
   // ----- Un turno en tiempo real (la respuesta llega por partes)
@@ -492,7 +590,7 @@
       clearTimeout(esperaTimer);
       escribiendo(false);
       t.terminado = true;
-      if (!sonando && cola.length === 0 && conversacion) ponerEstado('escuchando');
+      if (!sonando && cola.length === 0 && conversacion && !grabando) ponerEstado(enReposo());
       return colaAcciones;
     });
   }
@@ -525,6 +623,7 @@
 
   function iniciarConversacion() {
     conversacion = true;
+    desbloqueado = true;
     reinicios = 0;
     if (panel.hidden) abrir();
     precargarEsperas();
@@ -555,7 +654,10 @@
 
   function terminarConversacion() {
     conversacion = false;
+    grabando = presionado = false;
+    enviada = true;
     clearTimeout(temporizadorSilencio);
+    clearTimeout(sinVozTimer);
     dichoFinal = dichoParcial = '';
     if (turnoActual) turnoActual.silenciado = true;
     if (reconocedor) { reconocedor.onend = null; try { reconocedor.abort(); } catch (e) { /* nada */ } }
@@ -564,10 +666,41 @@
     ponerEstado('inactivo');
   }
 
+  function mostrarModo() {
+    vozBtn.classList.toggle('activo', modo === 'llamada');
+    vozBtn.setAttribute('aria-pressed', modo === 'llamada' ? 'true' : 'false');
+    vozBtn.title = modo === 'llamada' ? 'Modo llamada activo (toca para volver a nota de voz)' : 'Cambiar a modo llamada (manos libres)';
+    entrada.placeholder = modo === 'llamada' ? 'Escribe o toca el micrófono…' : 'Escribe o mantén presionado el micrófono…';
+    ponerEstado(conversacion ? enReposo() : 'inactivo');
+  }
+
   if (Reconocimiento) {
     micBtn.hidden = false;
-    micBtn.addEventListener('click', function () { conversacion ? terminarConversacion() : iniciarConversacion(); });
-    vozBtn.addEventListener('click', function () { conversacion ? terminarConversacion() : iniciarConversacion(); });
+    vozBtn.hidden = false;
+    micBtn.addEventListener('pointerdown', presionar);
+    micBtn.addEventListener('pointerup', soltar);
+    micBtn.addEventListener('pointercancel', soltar);
+    micBtn.addEventListener('pointerleave', soltar);
+    micBtn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    micBtn.addEventListener('click', function (e) {
+      if (modo === 'nota') {  // con teclado (Enter/espacio) funciona como toque: empieza y termina
+        if (e.detail === 0) { activarVoz(); grabando ? dejarDeGrabar() : (empezarAGrabar(), porToque = true); }
+        return;
+      }
+      if (!conversacion) { iniciarConversacion(); return; }
+      if (estado === 'hablando' || estado === 'pensando') { interrumpir(); return; }  // tocarla la interrumpe
+      terminarConversacion();
+    });
+    vozBtn.addEventListener('click', function () {
+      terminarConversacion();
+      modo = modo === 'llamada' ? 'nota' : 'llamada';
+      try { localStorage.setItem('lula-modo', modo); } catch (e) { /* privado */ }
+      mostrarModo();
+      burbuja('asistente', modo === 'llamada'
+        ? 'Modo llamada: toca el micrófono y habla sin presionar nada. Funciona mejor con audífonos y en un lugar sin ruido.'
+        : 'Modo nota de voz: mantén presionado el micrófono mientras hablas y suéltalo para enviar (o tócalo, habla y tócalo otra vez).', 'nota');
+    });
+    mostrarModo();
   }
   $('lula-cerrar').addEventListener('click', terminarConversacion);
   // Al llegar al cotizador desde el botón de Lula, el chat sigue abierto donde se quedó.
