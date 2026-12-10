@@ -83,8 +83,24 @@
     abrirBtn.focus();
   }
 
+  // En el cotizador, Lula recibe lo que ya está escrito en el formulario para no volver a preguntarlo.
+  function formularioCotizador() {
+    var f = document.getElementById('form-cotizar');
+    if (!f) return null;
+    var valor = function (nombre) {
+      var el = f.querySelector('[name="' + nombre + '"]:checked') || f.querySelector('[name="' + nombre + '"]:not([type=radio]):not([type=checkbox])');
+      return el ? el.value : '';
+    };
+    var d = {};
+    ['origen', 'destino', 'peso', 'largo', 'ancho', 'alto', 'caja', 'tipo_envio', 'tipo_entrega'].forEach(function (k) { d[k] = valor(k); });
+    var co2 = f.querySelector('[name="compensar"]');
+    d.compensar = co2 && co2.checked ? 'sí' : '';
+    return d;
+  }
+
   function contextoPagina(extra) {
     var c = { pagina: pagina, guia: guiaPagina };
+    if (pagina === 'cotizador') c.formulario = formularioCotizador();
     for (var k in (extra || {})) c[k] = extra[k];
     return c;
   }

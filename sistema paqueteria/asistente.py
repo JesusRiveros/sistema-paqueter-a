@@ -500,14 +500,25 @@ def nota_de_contexto(contexto):
     if contexto.get('pagina') == 'rastreo' and contexto.get('guia'):
         return f"[Contexto del sitio: el cliente está viendo la página de rastreo de la guía {contexto['guia']}.]"
     paginas = {
-        'cotizador': 'está en el cotizador; si cotizas, el formulario se llena solo',
-        'resultado': 'está viendo su cotización final; el siguiente paso son los datos de quien envía y quien recibe',
-        'completar': 'está en el formulario de datos de quien envía y quien recibe',
-        'pago': 'está en la página de pago; el pago lo hace él, tú no puedes pagar',
+        'cotizador': 'está en el cotizador (paso 1 de 4: datos del paquete); si usas cotizar_envio el formulario se llena solo',
+        'resultado': 'está en el paso 2 de 4, viendo su cotización final; lo siguiente son los datos de quien envía y quien recibe',
+        'completar': 'está en el paso 3 de 4, el formulario de quien envía y quien recibe',
+        'pago': 'está en el paso 4 de 4, la página de pago; el pago lo hace él, tú no puedes pagar',
     }
     notas = []
     if contexto.get('pagina') in paginas:
         notas.append(f"el cliente {paginas[contexto['pagina']]}")
+    formulario = contexto.get('formulario')
+    if formulario:
+        llenos = ', '.join(f'{k}: {v}' for k, v in formulario.items() if v)
+        faltan = ', '.join(k for k, v in formulario.items() if not v)
+        notas.append(f'en el formulario ya tiene {llenos or "nada todavía"}'
+                     + (f'; le falta {faltan}' if faltan else '')
+                     + '. Usa esos datos sin volver a preguntarlos; si el cliente pide un envío distinto, manda lo que él diga')
+    pedido = contexto.get('pedido')
+    if pedido:
+        notas.append('su pedido en curso es: ' + ', '.join(f'{k}: {v}' for k, v in pedido.items() if v not in (None, ''))
+                     + '. Sigue desde ese paso; no empieces de nuevo salvo que lo pida')
     if contexto.get('interrumpido'):
         notas.append('el cliente te interrumpió mientras hablabas y quizá no escuchó el final de tu respuesta anterior')
     return f"[Contexto del sitio: {'; '.join(notas)}.]" if notas else ''

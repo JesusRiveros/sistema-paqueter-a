@@ -304,6 +304,26 @@ def rastreo():
 # Cotizador
 # ---------------------------------------------------------------------------
 
+PEDIDO_CLAVES = ('cotizacion', 'contactos', 'formulario', 'cupon')
+PEDIDO_VIGENCIA_SEG = 15 * 60  # un pedido sin terminar se olvida tras 15 minutos sin moverse en el cotizador
+
+
+def olvidar_pedido():
+    for clave in PEDIDO_CLAVES + ('pedido_ts',):
+        session.pop(clave, None)
+
+
+@app.before_request
+def vigencia_del_pedido():
+    """Si el cliente dejó un pedido a medias hace rato, el cotizador empieza de cero (otro pedido)."""
+    if not request.path.startswith('/app/') or 'formulario' not in session:
+        return
+    if time.time() - session.get('pedido_ts', 0) > PEDIDO_VIGENCIA_SEG:
+        olvidar_pedido()
+    else:
+        session['pedido_ts'] = time.time()
+
+
 @app.route('/app/')
 def index():
     datos = dict(session.get('formulario', {}))
@@ -373,6 +393,7 @@ def calcular_envio():
     origen_partes, origen_geo = ubicar_direccion(datos['origen'], coords[0], coords[1])
     destino_partes, destino_geo = ubicar_direccion(datos['destino'], coords[2], coords[3])
     session['formulario'] = datos
+    session['pedido_ts'] = time.time()
     session['cotizacion'] = {
         'origen': datos['origen'],
         'destino': datos['destino'],
@@ -562,8 +583,7 @@ def download_guia():
 
 @app.route('/app/nueva')
 def nueva_cotizacion():
-    for clave in ('cotizacion', 'contactos', 'formulario'):
-        session.pop(clave, None)
+    olvidar_pedido()
     return redirect(url_for('index'))
 
 
@@ -601,6 +621,7 @@ def asistente_historial():
 @app.route('/api/asistente/reiniciar', methods=['POST'])
 def asistente_reiniciar():
     session.pop('asistente_conv', None)
+    olvidar_pedido()  # conversación nueva = pedido nuevo
     return jsonify(ok=True)
 
 
@@ -632,7 +653,32 @@ def _contexto_asistente(datos):
         contexto = {'pagina': 'rastreo', 'guia': str(c['guia']).upper()}
     if c.get('interrumpido') is True:
         contexto['interrumpido'] = True
+    if contexto.get('pagina') == 'cotizador' and isinstance(c.get('formulario'), dict):
+        contexto['formulario'] = {k: str(c['formulario'].get(k) or '')[:120] for k in CAMPOS_FORMULARIO_LULA}
+    elif contexto.get('pagina') in ('resultado', 'completar', 'pago'):
+        contexto['pedido'] = _resumen_pedido()
     return contexto or None
+
+
+CAMPOS_FORMULARIO_LULA = ('origen', 'destino', 'peso', 'largo', 'ancho', 'alto', 'caja', 'tipo_envio',
+                          'tipo_entrega', 'compensar')
+
+
+def _resumen_pedido():
+    """Lo que el cliente ya tiene en su pedido (de la sesión, no de lo que mande el navegador)."""
+    c = session.get('cotizacion')
+    if not c:
+        return None
+    d = c.get('detalle', {})
+    r = {'origen': c['origen'], 'destino': c['destino'], 'total_mxn': d.get('total'),
+         'envio': tarifas.TIPOS_ENVIO.get(d.get('tipo_envio'), {}).get('nombre', ''),
+         'entrega': tarifas.TIPOS_ENTREGA.get(c.get('tipo_entrega'), {}).get('nombre', ''),
+         'empaque': tarifas.CAJAS.get(d.get('caja'), {}).get('nombre', '')}
+    contactos = session.get('contactos')
+    if contactos:
+        r['remitente'] = contactos['remitente'].get('nombre', '')
+        r['destinatario'] = contactos['destinatario'].get('nombre', '')
+    return r
 
 
 def _sin_asistente():

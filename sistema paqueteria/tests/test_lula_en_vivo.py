@@ -144,3 +144,39 @@ def test_en_vivo_sin_api_key_y_sin_csrf(client, csrf, monkeypatch):
     r, _ = en_vivo(client, csrf, 'hola')
     assert r.status_code == 503
     assert client.post('/api/asistente/en-vivo', json={'texto': 'hola'}).status_code == 400
+
+
+def test_lula_sabe_lo_que_tiene_el_formulario(client, csrf, claude):  # noqa: F811
+    falso = claude(respuesta(texto('Ok.')))
+    en_vivo(client, csrf, '¿qué me falta?', {'pagina': 'cotizador',
+                                             'formulario': {'origen': 'Polanco, CDMX', 'peso': '2', 'inventado': 'x'}})
+    nota = falso.llamadas[0]['messages'][-1]['content'][1]['text']
+    assert 'paso 1 de 4' in nota and 'origen: Polanco, CDMX' in nota and 'le falta destino' in nota
+    assert 'inventado' not in nota
+
+
+def test_lula_sabe_en_que_paso_va_el_pedido(client, csrf, claude):  # noqa: F811
+    from test_flujo import hasta_pago
+    hasta_pago(client, csrf)
+    falso = claude(respuesta(texto('Ok.')))
+    en_vivo(client, csrf, '¿y ahora?', {'pagina': 'pago'})
+    nota = falso.llamadas[0]['messages'][-1]['content'][1]['text']
+    assert 'paso 4 de 4' in nota and 'Guadalajara' in nota and 'Luis Gómez' in nota and 'total_mxn' in nota
+
+
+def test_pedido_a_medias_se_olvida(client, csrf, monkeypatch):
+    from test_flujo import FORM_PASO1
+    client.post('/app/calculate', data={'_csrf': csrf, **FORM_PASO1})
+    assert 'Guadalajara' in client.get('/app/').get_data(as_text=True)  # recién hecho: se conserva
+    with client.session_transaction() as s:
+        s['pedido_ts'] -= app_mod.PEDIDO_VIGENCIA_SEG + 1
+    html = client.get('/app/').get_data(as_text=True)
+    assert 'Av. Juárez 50' not in html
+    assert client.get('/app/cotizacion').status_code == 302
+
+
+def test_conversacion_nueva_empieza_pedido_nuevo(client, csrf):
+    from test_flujo import FORM_PASO1
+    client.post('/app/calculate', data={'_csrf': csrf, **FORM_PASO1})
+    client.post('/api/asistente/reiniciar', headers={'X-CSRF-Token': csrf})
+    assert client.get('/app/cotizacion').status_code == 302
