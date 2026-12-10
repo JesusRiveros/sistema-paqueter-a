@@ -278,10 +278,25 @@
 
   function enReposo() { return modo === 'llamada' ? 'escuchando' : 'listo'; }
 
+  // Lula terminó de trabajar y de hablar: en modo llamada se vuelve a encender el micrófono.
+  function reposo() {
+    ponerEstado(grabando ? 'escuchando' : enReposo());
+    if (modo === 'llamada' && conversacion) setTimeout(abrirMicrofono, 350);  // deja que se apague el eco de la bocina
+  }
+
+  // En modo llamada el micrófono se apaga en cuanto el cliente termina de pedir algo y no se vuelve a
+  // encender hasta que Lula termina: así no oye su propia voz ni el ruido de la sala mientras trabaja.
+  function silenciarMicrofono() {
+    clearTimeout(temporizadorSilencio);
+    if (reconocedor && escuchandoMic) { reconocedor.onend = null; try { reconocedor.abort(); } catch (e) { /* nada */ } }
+    escuchandoMic = false;
+  }
+
   function ponerEstado(nuevo) {
     estado = nuevo;
     var textos = modo === 'llamada'
-      ? { escuchando: 'Te escucho…', pensando: 'Trabajando en ello…', hablando: 'Hablando… (toca el micrófono para interrumpir)' }
+      ? { escuchando: 'Te escucho…', pensando: 'Trabajando en ello… (micrófono en silencio)',
+          hablando: 'Hablando… (micrófono en silencio · tócalo para interrumpir)' }
       : { escuchando: 'Te escucho… suelta para enviar', pensando: 'Trabajando en ello…',
           hablando: 'Hablando… (presiona el micrófono para interrumpir)', listo: 'Mantén presionado el micrófono para hablar' };
     $('lula-estado').textContent = conversacion ? (textos[nuevo] || 'Voz activa') : 'Atención a clientes · en línea';
@@ -293,6 +308,9 @@
       ? (conversacion ? 'Terminar la llamada con Lula' : 'Llamar a Lula (manos libres)')
       : 'Mantén presionado para hablar con Lula';
     $('lula-escuchando').hidden = !(conversacion && nuevo === 'escuchando');
+    var mudo = modo === 'llamada' && conversacion && (nuevo === 'pensando' || nuevo === 'hablando');
+    var icono = micBtn.querySelector('i');
+    if (icono) icono.className = 'fa-solid ' + (mudo ? 'fa-microphone-slash' : 'fa-microphone');
   }
 
   // ----- Reproducción frase por frase
@@ -312,7 +330,7 @@
     if (sonando || !conversacion) return;
     var item = cola.shift();
     if (!item) {
-      if (!turnoActual || turnoActual.terminado) ponerEstado(grabando ? 'escuchando' : enReposo());
+      if (!turnoActual || turnoActual.terminado) reposo();
       else ponerEstado('pensando');
       return;
     }
@@ -468,6 +486,7 @@
   // ----- Modo llamada (manos libres): escucha solo cuando Lula no está hablando ni trabajando
   function abrirMicrofono() {
     if (!Reconocimiento || !conversacion || modo !== 'llamada' || escuchandoMic) return;
+    if (estado === 'pensando' || estado === 'hablando') return;  // sigue en silencio hasta que Lula termine
     reconocedor = nuevoReconocedor();
     reconocedor.onresult = function (e) {
       var r = leerResultados(e);
@@ -497,6 +516,7 @@
     dichoFinal = dichoParcial = '';
     $('lula-parcial').textContent = 'Te escucho…';
     if (dicho.length < 2) return;
+    silenciarMicrofono();
     ponerEstado('pensando');
     enviarEnVivo(dicho);
   }
@@ -506,14 +526,19 @@
     if (sonando) fueInterrumpida = true;
     if (turnoActual) turnoActual.silenciado = true;
     callar();
-    ponerEstado(grabando ? 'escuchando' : enReposo());
+    reposo();
   }
 
   // ----- Un turno en tiempo real (la respuesta llega por partes)
   function enviarEnVivo(texto) {
     $('lula-sugerencias').hidden = true;
     burbuja('cliente', texto);
-    if (turnoActual && !turnoActual.terminado) interrumpir();  // habló antes de que Lula terminara
+    if (turnoActual && !turnoActual.terminado) {  // habló antes de que Lula terminara: se calla y atiende lo nuevo
+      turnoActual.silenciado = true;
+      fueInterrumpida = true;
+      callar();
+      ponerEstado('pensando');
+    }
     cadenaTurnos = cadenaTurnos.then(function () { return turno(texto); });
   }
 
@@ -590,7 +615,7 @@
       clearTimeout(esperaTimer);
       escribiendo(false);
       t.terminado = true;
-      if (!sonando && cola.length === 0 && conversacion && !grabando) ponerEstado(enReposo());
+      if (!sonando && cola.length === 0 && conversacion && !grabando) reposo();
       return colaAcciones;
     });
   }
